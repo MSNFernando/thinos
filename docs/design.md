@@ -43,12 +43,20 @@ Settings, which credits the photographer ("Photo: Name, Unsplash"). Default: *Em
 stay under the Unsplash License, not Apache 2.0 (`wallpapers/LICENSE.md`). The same set is
 offered in vBase: the console's sign-in page and a wallpaper choice for Windows VMs.
 
+## Decided (2026-12-13)
+
+- **Connect first**, then Desktop on the same base. The plan, milestone by milestone, is in
+  [roadmap.md](roadmap.md).
+- **The shell is the compositor:** written in QML with Qt's Wayland Compositor module, so the dock and the app
+  windows are managed together, all in the Qt/QML already chosen.
+- **UEFI only**, GRUB as the boot loader: it reads each slot's kernel from its SquashFS and keeps the A/B choice in
+  its environment block.
+- **Updates are whole slot images** (SquashFS, signed), written to the spare slot; no delta format to begin with.
+- **Testing in virtual machines** (QEMU in CI, VMs on vBase) until thin clients are on hand.
+
 ## Open questions
 
-- Compositor: `cage` (one full-screen app) with our shell as that app, or a small
-  compositor of our own (e.g. on wlroots) so the dock and app windows are managed
-  together.
-- Updates: a delta format or whole images; where the update channel is hosted.
+- Where the update channel is hosted, and its channels (stable, beta).
 - Hardware to support first: a few common thin-client models (x86_64), then ARM64.
 - Device management: enrolment with a vBase tenant, settings pushed from the console.
 

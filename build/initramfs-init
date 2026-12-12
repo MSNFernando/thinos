@@ -1,0 +1,72 @@
+#!/bin/sh
+# thinOS's initramfs: mount the slot GRUB booted (thinos.slot=a|b) read-only, with a tmpfs over it so nothing
+# changes it, mount thinos-data for settings, then start the system. A slot that can't be mounted restarts the
+# device, so GRUB falls back to the other slot.
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+/bin/busybox mkdir -p /usr/bin /usr/sbin /proc /sys /dev /run
+/bin/busybox --install -s
+
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+
+# On the consoles whatever the kernel's log level (quiet boots hide /dev/kmsg)
+say() { echo "thinOS: $*" > /dev/console; }
+# With thinos.debug on the kernel's command line: each step and when it happened (seconds since start)
+debug() { grep -qw thinos.debug /proc/cmdline && say "[$(cut -d' ' -f1 /proc/uptime)] $*"; return 0; }
+fail() {
+    say "$*; restarting in 15 seconds"
+    sleep 15
+    reboot -f
+}
+
+# Drivers for this machine's hardware, as it appears: a bus's driver brings up the devices on it (virtio's PCI
+# driver, then its disks; a USB controller, then the stick), which need drivers of their own, so this runs again
+# while waiting for the disk
+drivers() { find /sys -name modalias -exec cat {} + 2>/dev/null | sort -u | xargs modprobe -qa 2>/dev/null; }
+drivers
+# The screen: the firmware's framebuffer straight away, the GPU's own driver once the modalias pass finds it
+modprobe -qa simpledrm 2>/dev/null
+modprobe -qa virtio_pci virtio_blk virtio_scsi ahci nvme sd_mod usb_storage uas xhci_pci ehci_pci mmc_block sdhci_pci 2>/dev/null
+modprobe -qa squashfs overlay ext4 vfat 2>/dev/null
+for m in squashfs overlay ext4; do grep -qw "$m" /proc/filesystems || say "no $m support in the initramfs"; done
+
+debug "drivers loaded"
+slot=$(sed -n 's/.*thinos\.slot=\([ab]\).*/\1/p' /proc/cmdline)
+[ -n "$slot" ] || fail "no slot given (thinos.slot=)"
+
+# A partition by its GPT name (USB sticks can take a few seconds to show up)
+part() {
+    for u in /sys/class/block/*/uevent; do
+        grep -qx "PARTNAME=$1" "$u" 2>/dev/null && { echo "/dev/$(basename "$(dirname "$u")")"; return 0; }
+    done
+    return 1
+}
+i=0
+until dev=$(part "thinos-$slot"); do
+    i=$((i + 1))
+    [ "$i" -gt 50 ] && fail "slot $slot (partition thinos-$slot) not found"
+    drivers
+    sleep 0.2
+done
+
+debug "found $dev"
+mkdir -p /run/system /run/changes /newroot
+mount -t squashfs -o ro "$dev" /run/system || fail "slot $slot didn't mount"
+mount -t tmpfs -o mode=0755,size=50% tmpfs /run/changes
+mkdir -p /run/changes/upper /run/changes/work
+mount -t overlay overlay -o lowerdir=/run/system,upperdir=/run/changes/upper,workdir=/run/changes/work /newroot \
+    || fail "the overlay didn't mount"
+
+debug "system mounted"
+# Settings and anything kept between restarts; the system still starts without it
+if data=$(part thinos-data); then
+    debug "found $data"
+    mount -t ext4 -o noatime,nodev,nosuid "$data" /newroot/data || say "thinos-data didn't mount; settings won't be kept"
+fi
+debug "data mounted"
+echo "$slot" > /newroot/etc/thinos-slot
+
+mount --move /dev /newroot/dev
+umount /sys /proc
+exec switch_root /newroot /sbin/init

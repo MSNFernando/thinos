@@ -1,0 +1,51 @@
+# Builds the thinOS image and boots it in QEMU (UEFI): it must reach "thinOS is up" on the serial console.
+name: Build and boot
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the image
+        env:
+          THINOS_VERSION: ci-${{ github.run_number }}
+        run: build/run.sh "$RUNNER_TEMP/out"
+
+      - name: KVM and QEMU for the boot test
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          sudo apt-get update -qq && sudo apt-get install -y -qq qemu-system-x86 ovmf imagemagick >/dev/null
+
+      - name: Boot it
+        run: test/boot.sh "$RUNNER_TEMP/out/thinos-ci-${{ github.run_number }}.img" 240
+
+      - name: Compress the image
+        if: always()
+        run: |
+          cd "$RUNNER_TEMP/out"
+          for f in thinos-*.img; do [ -f "$f" ] && xz -T0 -6 "$f"; done
+          sha256sum thinos-* > SHA256SUMS || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: thinos-ci-${{ github.run_number }}
+          path: |
+            ${{ runner.temp }}/out/thinos-*.img.xz
+            ${{ runner.temp }}/out/thinos-*-slot.sqfs
+            ${{ runner.temp }}/out/SHA256SUMS
+            ${{ runner.temp }}/out/serial.log
+            ${{ runner.temp }}/out/screen.png
+          retention-days: 14
