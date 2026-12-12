@@ -4,7 +4,7 @@ A small, fast operating system for thin clients. It starts straight into a simpl
 desktop with a dock, a web browser and an email client, and connects to cloud desktops
 (Workspaces / DaaS) when you need a full desktop session.
 
-> **Status: early design.** Nothing to download yet. See [docs/design.md](docs/design.md)
+> **Status: early development (M1, an image that boots).** Nothing to download yet. See [docs/design.md](docs/design.md)
 > for what's planned and the [issues](../../issues) for what's being worked on.
 
 ## What it's for
@@ -23,6 +23,18 @@ desktop with a dock, a web browser and an email client, and connects to cloud de
 - **One clear desktop.** A dock along the bottom and only the apps a thin client needs.
 - **Works on its own.** thinOS connects to any desktop service speaking its documented
   broker API, including [vBase](https://onecomet.co.nz) Workspaces, and to plain RDP hosts.
+
+## Building it
+
+On Linux with Docker (and, for the boot test, QEMU and OVMF):
+
+```sh
+build/run.sh out                      # out/thinos-<version>.img: a disk image (ESP, slots A and B, thinos-data)
+test/boot.sh out/thinos-<version>.img # boots it with UEFI; passes when it reaches "thinOS is up"
+```
+
+CI does the same for every pull request. Today (M1) it boots to a console; the plan is in
+[docs/roadmap.md](docs/roadmap.md).
 
 ## Getting a USB stick (planned)
 
