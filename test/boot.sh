@@ -3,6 +3,7 @@
 # The test copy's disk ignores flushes (cache=unsafe): on a build machine that has just written gigabytes, each flush
 # waits for all of it, and the first mount of thinos-data took up to 50 s for that reason alone.
 #   test/boot.sh IMAGE [SECONDS]   → exit 0 when it comes up; serial.log and screen.png beside the image
+#   SHOT_DELAY=20 test/boot.sh …    → the screenshot 20 s after it's up (the shell draws after "thinOS is up")
 set -u
 IMG="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 LIMIT="${2:-180}"
@@ -20,7 +21,7 @@ QEMU=$!
 rc=1
 i=0
 while [ $i -lt "$LIMIT" ] && kill -0 $QEMU 2>/dev/null; do
-    if grep -q "thinOS is up" "$DIR/serial.log" 2>/dev/null; then rc=0; sleep 3; break; fi
+    if grep -q "thinOS is up" "$DIR/serial.log" 2>/dev/null; then rc=0; sleep "${SHOT_DELAY:-3}"; break; fi
     sleep 1; i=$((i + 1))
 done
 python3 - "$PORT" "$DIR/screen.ppm" <<'PY' 2>/dev/null

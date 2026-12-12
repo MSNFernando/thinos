@@ -1,0 +1,38 @@
+#!/sbin/openrc-run
+# thinOS's shell (shell/Shell.qml): the Wayland compositor and desktop, full screen on the GPU through Qt's eglfs,
+# as the unprivileged user "thinos". Restarted if it stops.
+
+description="thinOS shell"
+supervisor=supervise-daemon
+# supervise-daemon doesn't pass on what start_pre exports: the settings go on the command line
+command=/usr/bin/env
+command_args="XDG_RUNTIME_DIR=/run/thinos QT_QPA_PLATFORM=eglfs QT_QPA_EGLFS_INTEGRATION=eglfs_kms QT_QPA_EGLFS_ALWAYS_SET_MODE=1 /usr/lib/qt6/bin/qmlscene /usr/share/thinos/shell/Shell.qml"
+command_user="thinos:thinos"
+output_log=/var/log/thinos-shell.log
+error_log=/var/log/thinos-shell.log
+respawn_delay=3
+respawn_max=0
+
+depend() {
+    need udev
+    after thinos-up
+}
+
+start_pre() {
+    # Debug builds (thinos.debug on the kernel's command line): the shell's log on the serial console 20 s in
+    if grep -qw thinos.debug /proc/cmdline; then
+        command_args="QT_LOGGING_RULES=qt.qpa.*=true $command_args"
+        ( sleep 20; {
+            echo "--- thinos-shell.log"; cat /var/log/thinos-shell.log
+            echo "--- processes"; ps -o pid,user,args | grep -E 'qml|supervise' | grep -v grep
+            echo "--- devices"; ls -l /dev/dri /dev/input 2>&1 | head -20; id thinos
+            echo "--- kernel"; dmesg | tail -15
+            echo "---"
+        } > /dev/ttyS0 2>&1 ) &
+    fi
+    checkpath -d -m 0700 -o thinos:thinos /run/thinos
+    checkpath -f -m 0640 -o thinos:thinos /var/log/thinos-shell.log
+    # The status page on tty1 goes; the shell takes the screen
+    printf '\033c' > /dev/tty1 2>/dev/null
+    return 0
+}
