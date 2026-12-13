@@ -49,7 +49,8 @@ Window {
     // ── the compositor ───────────────────────────────────────────────────────
     WaylandCompositor {
         id: compositor
-        socketName: "wayland-0"
+        // Outside the shell's own runtime folder, so the web browser (group "wayland") can reach it
+        socketName: "/run/thinos-display/wayland-0"
 
         WaylandOutput {
             sizeFollowsWindow: true
@@ -57,12 +58,34 @@ Window {
         }
 
         XdgShell {
-            onToplevelCreated: (toplevel, xdgSurface) => windows.append({ shellSurface: xdgSurface, title: "" })
+            onToplevelCreated: (toplevel, xdgSurface) => {
+                console.info("window opened:", toplevel.appId || "(no app id)")
+                windows.append({ shellSurface: xdgSurface, title: toplevel.title, appId: toplevel.appId })
+            }
         }
-        XdgDecorationManagerV1 { preferredMode: XdgToplevel.ServerSideDecoration }
+        // Apps draw their own title bars (the browser's has its close button); the shell draws none
+        XdgDecorationManagerV1 { preferredMode: XdgToplevel.ClientSideDecoration }
     }
 
     ListModel { id: windows }
+
+    // The window in front is the one with the highest z; raising one also gives it the keyboard
+    property int topZ: 0
+    function raiseWindow(i) {
+        var it = windowItems.itemAt(i)
+        if (!it) return
+        it.z = ++topZ
+        it.takeFocus()
+    }
+    // After a window closes: the one that was behind it comes forward
+    function raiseTopmost() {
+        var best = -1, bestZ = -1
+        for (var i = 0; i < windows.count; i++) {
+            var it = windowItems.itemAt(i)
+            if (it && it.z > bestZ) { best = i; bestZ = it.z }
+        }
+        if (best >= 0) raiseWindow(best)
+    }
 
     // ── the desktop ─────────────────────────────────────────────────────────
     Image {
@@ -74,14 +97,49 @@ Window {
     }
 
     // App windows, full screen above the dock's area (thin clients run one thing at a time)
-    Repeater {
-        model: windows
-        delegate: ShellSurfaceItem {
-            shellSurface: model.shellSurface
-            x: 0; y: 0
-            width: screen.width; height: screen.height - dock.height - 24
-            onSurfaceDestroyed: windows.remove(index)
-            Component.onCompleted: shellSurface.toplevel.sendFullscreen(Qt.size(width, height))
+    // In a layer of their own: raising a window orders it among the windows, never above the panels or the dock
+    Item {
+        id: windowLayer
+        anchors.fill: parent
+        Repeater {
+            id: windowItems
+            model: windows
+            delegate: ShellSurfaceItem {
+                id: win
+                shellSurface: model.shellSurface
+                // A dialog or pop-up that belongs to another window (a file picker, a sign-in window) keeps its own size,
+                // centred over the desktop; other windows are maximized above the dock
+                property bool child: !!shellSurface.toplevel.parentToplevel
+                property real area: screen.height - dock.height - 24
+                width: child ? implicitWidth : screen.width
+                height: child ? implicitHeight : area
+                x: child ? Math.max(0, (screen.width - width) / 2) : 0
+                y: child ? Math.max(0, (area - height) / 2) : 0
+                // Maximized, not full screen: full screen hides the browser's tabs and address bar. Sent again while the
+                // window has drawn nothing: a configure sent before the app's first commit can be missed (at start-up the
+                // timing makes that likely), and an app may not draw until it has one.
+                function configure() {
+                    if (child) shellSurface.toplevel.sendConfigure(Qt.size(0, 0), [])
+                    else shellSurface.toplevel.sendMaximized(Qt.size(screen.width, area))
+                }
+                Component.onCompleted: { configure(); z = ++screen.topZ; takeFocus() }
+                onAreaChanged: if (!child) configure()
+                onSurfaceDestroyed: {
+                    console.info("window closed")
+                    windows.remove(index)
+                    screen.raiseTopmost()
+                }
+                Connections {
+                    target: win.shellSurface.surface
+                    function onRedraw() { if (!win.shellSurface.surface.hasContent) win.configure() }
+                    function onHasContentChanged() { console.info("window content:", win.shellSurface.surface.hasContent, win.shellSurface.surface.bufferSize) }
+                }
+                Connections {
+                    target: win.shellSurface.toplevel
+                    function onTitleChanged() { windows.setProperty(index, "title", win.shellSurface.toplevel.title) }
+                    function onAppIdChanged() { windows.setProperty(index, "appId", win.shellSurface.toplevel.appId) }
+                }
+            }
         }
     }
 
@@ -91,7 +149,7 @@ Window {
     function toggle(name) { panel = (panel === name) ? "" : name }
     onPanelChanged: {
         if (panel === "network") refreshNetwork()
-        if (panel === "settings") { refreshAbout(); refreshUpdate() }
+        if (panel === "settings") { refreshAbout(); refreshUpdate(); browser("") }
         if (panel === "vpn") { vpnError = ""; refreshVpn() }
         if (panel === "power") { powerPanel.doing = ""; powerPanel.error = "" }
     }
@@ -136,6 +194,14 @@ Window {
         onTriggered: screen.refreshUpdate()
     }
 
+    // The web browser (browser/README.md): on or off in Settings; the agent starts and stops it
+    property var browserInfo: null
+    property string browserError: ""
+    function browser(action) {
+        agent("browser" + (action ? "?action=" + action : ""), function(b, e) { if (b) browserInfo = b; browserError = e })
+    }
+    Timer { interval: 1500; running: screen.agentToken !== ""; onTriggered: screen.browser("") }
+
     property var aboutInfo: null
     property string aboutError: ""
     function refreshAbout() { agent("info", function(b, e) { aboutInfo = b; aboutError = e }) }
@@ -170,10 +236,34 @@ Window {
             spacing: 12
 
             Text {
-                text: ({ connect: "Remote desktop", vpn: "VPN", network: "Network", settings: "Settings", power: "Power" })[screen.panel] || ""
+                text: ({ windows: "Browser windows", connect: "Remote desktop", vpn: "VPN", network: "Network", settings: "Settings", power: "Power" })[screen.panel] || ""
                 color: "white"
                 font.pixelSize: 18
                 font.weight: Font.DemiBold
+            }
+
+            // The browser's windows: choose one to bring forward, or open another
+            Column {
+                visible: screen.panel === "windows"
+                width: parent.width
+                spacing: 6
+                Repeater {
+                    model: windows
+                    Rectangle {
+                        width: parent.width; height: 40; radius: 10
+                        property bool front: { var it = windowItems.itemAt(index); return !!it && it.z === screen.topZ }
+                        color: rowHover.hovered ? Qt.rgba(1, 1, 1, 0.16) : (front ? Qt.rgba(1, 1, 1, 0.10) : Qt.rgba(1, 1, 1, 0.04))
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.left: parent.left; anchors.right: parent.right; anchors.margins: 12
+                            text: model.title || "Untitled window"
+                            elide: Text.ElideRight; color: "white"; font.pixelSize: 14
+                        }
+                        HoverHandler { id: rowHover }
+                        TapHandler { onTapped: { screen.raiseWindow(index); screen.panel = "" } }
+                    }
+                }
+                PanelButton { text: "New window"; onClicked: { screen.panel = ""; screen.browser("new") } }
             }
 
             // Remote desktop: the next release (M3)
@@ -327,6 +417,27 @@ Window {
                 Field { visible: !!parent.i; label: "Settings"; value: parent.i ? (parent.i.settingsKept ? "Kept on this device" : "Not kept (no data partition)") : "" }
                 Field { visible: !!parent.i; label: "Running for"; value: parent.i ? screen.duration(parent.i.uptimeSeconds) : "" }
 
+                // The web browser
+                Rectangle { width: parent.width; height: 1; color: Qt.rgba(1, 1, 1, 0.12) }
+                Row {
+                    spacing: 8
+                    Text { text: "Web browser"; width: 120; color: Qt.rgba(1, 1, 1, 0.6); font.pixelSize: 14; anchors.verticalCenter: parent.verticalCenter }
+                    Repeater {
+                        model: [{ on: true, label: "On" }, { on: false, label: "Off" }]
+                        Rectangle {
+                            width: bLabel.implicitWidth + 24; height: 30; radius: 10
+                            color: screen.browserInfo && screen.browserInfo.enabled === modelData.on ? Qt.rgba(1, 1, 1, 0.26) : Qt.rgba(1, 1, 1, 0.08)
+                            Text { id: bLabel; anchors.centerIn: parent; text: modelData.label; color: "white"; font.pixelSize: 13 }
+                            TapHandler { onTapped: screen.browser(modelData.on ? "enable" : "disable") }
+                        }
+                    }
+                }
+                Text {
+                    width: parent.width; wrapMode: Text.Wrap; font.pixelSize: 13
+                    color: screen.browserError ? "#fca5a5" : Qt.rgba(1, 1, 1, 0.6)
+                    text: screen.browserError || "Nothing is kept: history, sign-ins and cookies are cleared when the browser closes. Downloads are blocked."
+                }
+
                 // Updates
                 Rectangle { width: parent.width; height: 1; color: Qt.rgba(1, 1, 1, 0.12) }
                 Text { text: "Updates"; color: "white"; font.pixelSize: 15; font.weight: Font.DemiBold }
@@ -435,16 +546,25 @@ Window {
 
             Repeater {
                 model: [
-                    { icon: "connect", panel: "connect", label: "Remote desktop" },
+                    { icon: "connect", panel: "connect", label: "Remote desktop" }
+                ].concat(screen.browserInfo && screen.browserInfo.enabled ? [{ icon: "browser", panel: "", label: "Web browser" }] : []).concat([
                     { icon: "vpn", panel: "vpn", label: "VPN" },
                     { icon: "network", panel: "network", label: "Network" },
                     { icon: "settings", panel: "settings", label: "Settings" }
-                ]
+                ])
                 delegate: DockButton {
                     icon: modelData.icon; label: modelData.label
-                    open: screen.panel === modelData.panel
+                    open: modelData.panel !== "" && screen.panel === modelData.panel
                     badge: modelData.panel === "settings" && !!screen.updateInfo && screen.updateInfo.state === "ready"
-                    onActivated: screen.toggle(modelData.panel)
+                    // The browser's windows: a dot when it's open, and how many when more than one
+                    windowCount: modelData.icon === "browser" ? windows.count : 0
+                    onActivated: {
+                        if (modelData.panel !== "") { screen.toggle(modelData.panel); return }
+                        // The browser: not open → open it; one window → bring it forward; several → choose one
+                        if (windows.count === 0) { screen.panel = ""; screen.browser("open") }
+                        else if (windows.count === 1) { screen.panel = ""; screen.raiseWindow(0) }
+                        else screen.toggle("windows")
+                    }
                 }
             }
 
@@ -489,6 +609,7 @@ Window {
         property string label
         property bool open: false
         property bool badge: false   // a dot: something's waiting (an update ready to install)
+        property int windowCount: 0  // an app's open windows: a line under the button, and the number when more than one
         signal activated()
         width: 56; height: 56
         Rectangle {
@@ -501,6 +622,18 @@ Window {
             width: 28; height: 28
             sourceSize: Qt.size(56, 56)
             source: "icons/" + btn.icon + ".svg"
+        }
+        Rectangle {
+            visible: btn.windowCount > 0
+            width: btn.windowCount > 1 ? 18 : 6; height: 6; radius: 3
+            anchors.horizontalCenter: parent.horizontalCenter; anchors.bottom: parent.bottom; anchors.bottomMargin: 3
+            color: Qt.rgba(1, 1, 1, 0.85)
+        }
+        Text {
+            visible: btn.windowCount > 1
+            text: btn.windowCount
+            anchors.top: parent.top; anchors.right: parent.right; anchors.margins: 4
+            color: "white"; font.pixelSize: 11; font.weight: Font.DemiBold
         }
         Rectangle {
             visible: btn.badge

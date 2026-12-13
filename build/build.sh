@@ -23,10 +23,12 @@ DATA_MIB=256
 
 # thinOS Connect's base (M1) and its shell (M2): Qt Quick with Wayland Compositor on the GPU (eglfs over KMS, Mesa's
 # drivers, llvmpipe where there's no GPU), libinput for keyboard and mouse; Tailscale for the VPN panel (qrencode for
-# its sign-in QR code, jq to read its status); curl and minisign for updates; the remote desktop client comes in M3
+# its sign-in QR code, jq to read its status); curl and minisign for updates; Chromium for the web browser
+# (browser/README.md); the remote desktop client comes in M3
 PACKAGES="alpine-base linux-lts linux-firmware-none eudev busybox-openrc busybox-extras openrc kmod e2fsprogs dosfstools tzdata ca-certificates
  qt6-qtdeclarative qt6-qtwayland qt6-qtsvg qt6-qtimageformats mesa-dri-gallium mesa-egl mesa-gbm libinput font-dejavu
- tailscale tailscale-openrc libqrencode-tools jq curl minisign"
+ tailscale tailscale-openrc libqrencode-tools jq curl minisign
+ chromium"
 
 log() { echo "==> $*"; }
 
@@ -87,6 +89,15 @@ ln -sf /dev/null "$ROOT/etc/udev/rules.d/80-net-name-slot.rules"
 chroot "$ROOT" adduser -D -H -h /run/thinos -s /sbin/nologin -g "thinOS shell" thinos
 chroot "$ROOT" addgroup thinos video
 chroot "$ROOT" addgroup thinos input
+# The shell's display is shared with the group "wayland" (/run/thinos-display): the web browser's user is in it.
+# The shell's own runtime folder (/run/thinos: the agent's token) stays the shell's alone.
+chroot "$ROOT" addgroup -S wayland
+chroot "$ROOT" addgroup thinos wayland
+chroot "$ROOT" adduser -D -H -h /run/browser -s /sbin/nologin -g "thinOS web browser" browser
+for g in wayland video; do chroot "$ROOT" addgroup browser "$g"; done
+mkdir -p "$ROOT/etc/chromium/policies/managed" "$ROOT/usr/lib/thinos"
+install -m 0644 "$HERE/../browser/policy.json" "$ROOT/etc/chromium/policies/managed/thinos.json"
+install -m 0755 "$HERE/../browser/browser-session" "$ROOT/usr/lib/thinos/browser-session"
 mkdir -p "$ROOT/usr/share/thinos/wallpapers"
 cp -r "$HERE/../shell" "$ROOT/usr/share/thinos/shell"
 cp "$HERE/../wallpapers/1920x1080/ember-light.webp" "$ROOT/usr/share/thinos/wallpapers/"
