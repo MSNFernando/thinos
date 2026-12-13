@@ -1,0 +1,28 @@
+#!/bin/sh
+# Where the dock sits and whether it hides itself (Settings › Dock):
+#   ?action=status (the default)              the settings
+#   ?action=set&position=left|bottom|right&autohide=true|false   save them (either one alone is fine)
+# Settings in /data/thinos/dock.conf. The shell does the rest: an auto-hidden dock slides away while a window is open
+# and comes back when the pointer reaches its edge of the screen.
+. /usr/lib/thinos/agent-common.sh
+CONF=/data/thinos/dock.conf
+
+get() {  # get NAME DEFAULT
+    v=$(sed -n "s/^$1=\([a-z]*\)$/\1/p" "$CONF" 2>/dev/null | tail -1)
+    echo "${v:-$2}"
+}
+status() {
+    reply "200 OK" "{\"position\":$(json_str "$(get position bottom)"),\"autohide\":$(get autohide false)}"
+}
+
+case "$(param action)" in
+    ''|status) status ;;
+    set)
+        position=$(param position); case "$position" in left|bottom|right) ;; *) position=$(get position bottom) ;; esac
+        autohide=$(param autohide); case "$autohide" in true|false) ;; *) autohide=$(get autohide false) ;; esac
+        mkdir -p /data/thinos
+        { echo "position=$position"; echo "autohide=$autohide"; } > "$CONF.new" && mv "$CONF.new" "$CONF" \
+            || reply "500 Internal Server Error" '{"error":"Couldn'"'"'t save the settings"}'
+        status ;;
+    *) reply "400 Bad Request" '{"error":"action must be status or set"}' ;;
+esac
