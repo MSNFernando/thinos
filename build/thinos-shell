@@ -6,7 +6,7 @@ description="thinOS shell"
 supervisor=supervise-daemon
 # supervise-daemon doesn't pass on what start_pre exports: the settings go on the command line
 command=/usr/bin/env
-command_args="XDG_RUNTIME_DIR=/run/thinos QT_QPA_PLATFORM=eglfs QT_QPA_EGLFS_INTEGRATION=eglfs_kms QT_QPA_EGLFS_ALWAYS_SET_MODE=1 /usr/lib/qt6/bin/qmlscene /usr/share/thinos/shell/Shell.qml"
+command_args="XDG_RUNTIME_DIR=/run/thinos DBUS_SESSION_BUS_ADDRESS=disabled: QT_QPA_PLATFORM=eglfs QT_QPA_EGLFS_INTEGRATION=eglfs_kms QT_QPA_EGLFS_ALWAYS_SET_MODE=1 /usr/lib/qt6/bin/qmlscene /usr/share/thinos/shell/Shell.qml"
 command_user="thinos:thinos"
 output_log=/var/log/thinos-shell.log
 error_log=/var/log/thinos-shell.log
@@ -30,6 +30,14 @@ start_pre() {
             echo "---"
         } > /dev/ttyS0 2>&1 ) &
     fi
+    # GPUs that only do 2D (VM displays, server BMCs, firmware framebuffers): Mesa's hardware probe finds
+    # nothing to drive and spins, so go straight to its software renderer. Real 3D GPUs keep their driver.
+    for d in /sys/class/drm/card*/device/driver; do
+        case "$(basename "$(readlink "$d")")" in
+            bochs-drm|bochs|simpledrm|simple-framebuffer|cirrus|cirrus-qemu|qxl|hyperv_drm|mgag200|ast|vboxvideo)
+                command_args="GALLIUM_DRIVER=llvmpipe $command_args"; break ;;
+        esac
+    done
     checkpath -d -m 0700 -o thinos:thinos /run/thinos
     checkpath -f -m 0640 -o thinos:thinos /var/log/thinos-shell.log
     # The status page on tty1 goes; the shell takes the screen

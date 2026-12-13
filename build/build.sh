@@ -108,7 +108,7 @@ rm -rf "$ROOT/var/cache/apk"/* "$ROOT/etc/apk/cache"
 mkdir -p "$OUT"
 SLOT="$OUT/thinos-$VERSION-slot.sqfs"
 # xz: GRUB reads the kernel straight from the slot, and its SquashFS reader knows gzip, lzo and xz
-mksquashfs "$ROOT" "$SLOT" -comp xz -noappend -quiet -no-progress
+mksquashfs "$ROOT" "$SLOT" -comp ${THINOS_COMP:-lzo} -noappend -quiet -no-progress
 [ "$(stat -c %s "$SLOT")" -lt $((SLOT_MIB * 1024 * 1024)) ] || { echo "the system is bigger than a slot" >&2; exit 1; }
 
 log "ESP"

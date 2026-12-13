@@ -18,7 +18,8 @@ A disk image built by one script, locally or in GitHub Actions, that boots in a 
   | `thinos-data` | the rest | settings and anything kept between restarts (ext4) |
 
 - **Booting a slot:** GRUB reads the kernel and initramfs straight from the slot's SquashFS, so each slot carries
-  its own and the ESP never changes in an update. thinOS's own initramfs mounts the slot read-only, puts a tmpfs
+  its own and the ESP never changes in an update. The SquashFS is lzo: GRUB can't read zstd, and with xz the
+  shell's first start spent 33 s decompressing Qt (lzo 1 s, gzip 1.7 s; the slot is 341 MiB against xz's 310). thinOS's own initramfs mounts the slot read-only, puts a tmpfs
   over it (changes vanish at restart), mounts `thinos-data`, and starts OpenRC.
 - **Base system:** Alpine Linux 3.24, `linux-lts`, OpenRC, eudev, networking by DHCP on Ethernet, a serial and VGA
   console. No SSH, no root password.
@@ -35,6 +36,12 @@ alternatives).
   network, sound, clock, power).
 - Settings: network (Ethernet, Wi-Fi with `iwd`), displays, sound, keyboard, time zone. Kept on `thinos-data`.
 - Runs as an unprivileged user with `seatd`; GPU through Mesa.
+
+Done so far (2026-12-13): `shell/Shell.qml` (a `WaylandCompositor` with xdg-shell, the wallpaper, the dock with
+Connect, VPN, network, settings, the clock and power) runs from the OpenRC service `thinos-shell` as the user
+`thinos` (groups video and input for now; `seatd` later), on eglfs/KMS. GPUs that only do 2D (VM displays, server
+BMCs, firmware framebuffers) get Mesa's software renderer straight away; others keep their driver. The dock's
+buttons don't open anything yet, and the clock shows UTC until the time zone setting exists.
 
 ## M3: Connect
 
