@@ -62,9 +62,13 @@ buttons don't open anything yet, and the clock shows UTC until the time zone set
 
 ## M5: real hardware and releases
 
-- An installer on the USB stick that writes the layout to the thin client's own disk.
+- **Both ways from one stick** (owner, 2026-12-13): thinOS runs straight from the USB stick (the
+  same layout, written whole), and the stick's boot menu also offers **Install to this computer**,
+  which writes the layout to the thin client's own disk. Installed is the everyday choice (faster;
+  sticks wear out); the stick suits trying a machine or getting going again.
 - Hardware support: Wi-Fi firmware, graphics, a first list of tested thin-client models.
-- Releases written to sticks with vBase Imager.
+- **vBase Imager writes thinOS sticks** (owner, 2026-12-13): thinOS appears in Imager's list beside
+  vBase, from the same releases feed, signed the same way.
 
 ## Then: thinOS Desktop
 
