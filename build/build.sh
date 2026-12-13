@@ -23,10 +23,10 @@ DATA_MIB=256
 
 # thinOS Connect's base (M1) and its shell (M2): Qt Quick with Wayland Compositor on the GPU (eglfs over KMS, Mesa's
 # drivers, llvmpipe where there's no GPU), libinput for keyboard and mouse; Tailscale for the VPN panel (qrencode for
-# its sign-in QR code, jq to read its status); the remote desktop client comes in M3
+# its sign-in QR code, jq to read its status); curl and minisign for updates; the remote desktop client comes in M3
 PACKAGES="alpine-base linux-lts linux-firmware-none eudev busybox-openrc busybox-extras openrc kmod e2fsprogs dosfstools tzdata ca-certificates
  qt6-qtdeclarative qt6-qtwayland qt6-qtsvg qt6-qtimageformats mesa-dri-gallium mesa-egl mesa-gbm libinput font-dejavu
- tailscale tailscale-openrc libqrencode-tools jq"
+ tailscale tailscale-openrc libqrencode-tools jq curl minisign"
 
 log() { echo "==> $*"; }
 
@@ -97,6 +97,19 @@ mkdir -p "$ROOT/usr/share/thinos/agent/cgi-bin" "$ROOT/usr/lib/thinos"
 install -m 0755 "$HERE/../agent/cgi-bin/"* "$ROOT/usr/share/thinos/agent/cgi-bin/"
 install -m 0644 "$HERE/../agent/common.sh" "$ROOT/usr/lib/thinos/agent-common.sh"
 install -m 0755 "$HERE/thinos-agent" "$ROOT/etc/init.d/thinos-agent"
+# Updates (M4): the updater, the key its lists are signed with, and its schedule (every 6 hours; each device then
+# waits a random time of its own, so they don't all fetch at once)
+install -m 0755 "$HERE/thinos-update" "$ROOT/usr/sbin/thinos-update"
+# Release builds trust only the release key (kept by the owner) and follow stable or beta; dev builds
+# (THINOS_UPDATE_KEY=dev) trust only the dev key (kept on the build machine) and follow the dev channel, so a
+# dev-signed list can never update a release-built device
+case "${THINOS_UPDATE_KEY:-release}" in
+    release) install -m 0644 "$HERE/update.pub" "$ROOT/usr/share/thinos/update.pub"; echo stable > "$ROOT/usr/share/thinos/update-channel" ;;
+    dev) install -m 0644 "$HERE/update-dev.pub" "$ROOT/usr/share/thinos/update.pub"; echo dev > "$ROOT/usr/share/thinos/update-channel" ;;
+    *) echo "THINOS_UPDATE_KEY must be release or dev" >&2; exit 1 ;;
+esac
+mkdir -p "$ROOT/etc/crontabs"
+echo "0 */6 * * * /usr/sbin/thinos-update auto" > "$ROOT/etc/crontabs/root"
 
 # Debug builds only: a root shell on the serial port, for poking at a test VM (never in a release)
 if [ "${THINOS_DEBUG:-}" = 1 ]; then echo 'ttyS0::respawn:/bin/sh -l' >> "$ROOT/etc/inittab"; fi
@@ -109,6 +122,7 @@ for s in modules sysctl hostname bootmisc syslog networking; do chroot "$ROOT" r
 chroot "$ROOT" rc-update -q add thinos-up default
 chroot "$ROOT" rc-update -q add thinos-agent default
 chroot "$ROOT" rc-update -q add tailscale default
+chroot "$ROOT" rc-update -q add crond default
 chroot "$ROOT" rc-update -q add thinos-shell default
 for s in mount-ro killprocs savecache; do chroot "$ROOT" rc-update -q add "$s" shutdown; done
 

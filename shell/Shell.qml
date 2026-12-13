@@ -91,7 +91,7 @@ Window {
     function toggle(name) { panel = (panel === name) ? "" : name }
     onPanelChanged: {
         if (panel === "network") refreshNetwork()
-        if (panel === "settings") refreshAbout()
+        if (panel === "settings") { refreshAbout(); refreshUpdate() }
         if (panel === "vpn") { vpnError = ""; refreshVpn() }
         if (panel === "power") { powerPanel.doing = ""; powerPanel.error = "" }
     }
@@ -122,6 +122,19 @@ Window {
         agent("tailscale?action=" + action, function(b, e) { vpnBusy = false; if (b) vpnInfo = b; vpnError = e })
     }
     Timer { interval: 2500; repeat: true; running: screen.panel === "vpn"; onTriggered: screen.refreshVpn() }
+
+    // Updates (thinos-update through the agent): checked now and then for the dock's dot, and often while Settings
+    // is open or a download runs
+    property var updateInfo: null
+    property string updateError: ""
+    function refreshUpdate() { agent("update", function(b, e) { if (b) updateInfo = b; updateError = e }) }
+    function updateAction(q) { updateError = ""; agent("update?action=" + q, function(b, e) { if (b) updateInfo = b; updateError = e }) }
+    property bool updateBusy: !!updateInfo && (updateInfo.state === "checking" || updateInfo.state === "downloading")
+    Timer {
+        interval: (screen.panel === "settings" || screen.updateBusy) ? 2000 : 600000
+        repeat: true; running: screen.agentToken !== ""; triggeredOnStart: true
+        onTriggered: screen.refreshUpdate()
+    }
 
     property var aboutInfo: null
     property string aboutError: ""
@@ -157,7 +170,7 @@ Window {
             spacing: 12
 
             Text {
-                text: ({ connect: "Remote desktop", vpn: "VPN", network: "Network", settings: "About this device", power: "Power" })[screen.panel] || ""
+                text: ({ connect: "Remote desktop", vpn: "VPN", network: "Network", settings: "Settings", power: "Power" })[screen.panel] || ""
                 color: "white"
                 font.pixelSize: 18
                 font.weight: Font.DemiBold
@@ -313,6 +326,61 @@ Window {
                 Field { visible: !!parent.i; label: "thinOS"; value: parent.i ? parent.i.version + ", system " + String(parent.i.slot).toUpperCase() : "" }
                 Field { visible: !!parent.i; label: "Settings"; value: parent.i ? (parent.i.settingsKept ? "Kept on this device" : "Not kept (no data partition)") : "" }
                 Field { visible: !!parent.i; label: "Running for"; value: parent.i ? screen.duration(parent.i.uptimeSeconds) : "" }
+
+                // Updates
+                Rectangle { width: parent.width; height: 1; color: Qt.rgba(1, 1, 1, 0.12) }
+                Text { text: "Updates"; color: "white"; font.pixelSize: 15; font.weight: Font.DemiBold }
+                Item {
+                    id: upd
+                    width: parent.width
+                    height: updCol.implicitHeight
+                    property var u: screen.updateInfo
+                    property string st: u ? u.state : ""
+                    Column {
+                        id: updCol
+                        width: parent.width
+                        spacing: 8
+                        Text { visible: screen.updateError !== ""; text: screen.updateError; color: "#fca5a5"; font.pixelSize: 14; width: parent.width; wrapMode: Text.Wrap }
+                        Text {
+                            visible: !!upd.u && upd.u.failedVersion !== "" && upd.st !== "ready"
+                            width: parent.width; wrapMode: Text.Wrap; color: "#fcd34d"; font.pixelSize: 14
+                            text: upd.u ? "thinOS " + upd.u.failedVersion + " didn't start on this device, so it went back to " + upd.u.current + "." : ""
+                        }
+                        Text {
+                            width: parent.width; wrapMode: Text.Wrap; color: Qt.rgba(1, 1, 1, 0.8); font.pixelSize: 14
+                            text: !upd.u ? "Checking…"
+                                  : (upd.st === "downloading" && upd.u.progress < 100 ? upd.u.message + " " + upd.u.progress + "%"
+                                  : (upd.u.message || "Updates are checked every few hours."))
+                        }
+                        Rectangle {
+                            visible: upd.st === "downloading"
+                            width: parent.width; height: 6; radius: 3; color: Qt.rgba(1, 1, 1, 0.12)
+                            Rectangle { width: parent.width * Math.min(100, upd.u ? upd.u.progress || 0 : 0) / 100; height: parent.height; radius: 3; color: "#60a5fa" }
+                        }
+                        Field { visible: !!upd.u && upd.u.channel === "dev"; label: "Channel"; value: "Dev (test builds)" }
+                        Row {
+                            visible: !upd.u || upd.u.channel !== "dev"
+                            spacing: 8
+                            Text { text: "Channel"; width: 120; color: Qt.rgba(1, 1, 1, 0.6); font.pixelSize: 14; anchors.verticalCenter: parent.verticalCenter }
+                            Repeater {
+                                model: ["stable", "beta"]
+                                Rectangle {
+                                    width: chLabel.implicitWidth + 24; height: 30; radius: 10
+                                    color: upd.u && upd.u.channel === modelData ? Qt.rgba(1, 1, 1, 0.26) : Qt.rgba(1, 1, 1, 0.08)
+                                    Text { id: chLabel; anchors.centerIn: parent; text: modelData === "stable" ? "Stable" : "Beta"; color: "white"; font.pixelSize: 13 }
+                                    TapHandler { enabled: !screen.updateBusy; onTapped: screen.updateAction("channel&channel=" + modelData) }
+                                }
+                            }
+                        }
+                        Row {
+                            spacing: 10
+                            visible: !screen.updateBusy
+                            PanelButton { visible: upd.st !== "ready" && upd.st !== "available"; text: "Check now"; onClicked: screen.updateAction("check") }
+                            PanelButton { visible: upd.st === "available"; text: "Download"; onClicked: screen.updateAction("install") }
+                            PanelButton { visible: upd.st === "ready"; text: "Restart to update"; onClicked: screen.agent("power?action=reboot", function(b, e) { screen.updateError = e }) }
+                        }
+                    }
+                }
             }
 
             // Power
@@ -375,6 +443,7 @@ Window {
                 delegate: DockButton {
                     icon: modelData.icon; label: modelData.label
                     open: screen.panel === modelData.panel
+                    badge: modelData.panel === "settings" && !!screen.updateInfo && screen.updateInfo.state === "ready"
                     onActivated: screen.toggle(modelData.panel)
                 }
             }
@@ -419,6 +488,7 @@ Window {
         property string icon
         property string label
         property bool open: false
+        property bool badge: false   // a dot: something's waiting (an update ready to install)
         signal activated()
         width: 56; height: 56
         Rectangle {
@@ -431,6 +501,12 @@ Window {
             width: 28; height: 28
             sourceSize: Qt.size(56, 56)
             source: "icons/" + btn.icon + ".svg"
+        }
+        Rectangle {
+            visible: btn.badge
+            width: 12; height: 12; radius: 6
+            anchors.top: parent.top; anchors.right: parent.right; anchors.margins: 6
+            color: "#60a5fa"; border.color: Qt.rgba(0.08, 0.08, 0.10, 1); border.width: 2
         }
         HoverHandler { id: hover }
         TapHandler { onTapped: btn.activated() }
