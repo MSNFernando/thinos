@@ -1,0 +1,80 @@
+#!/bin/sh
+# One remote desktop session (rdp/README.md), run as root by the agent: FreeRDP's SDL client as the user "rdp" on the
+# shell's display, one session per saved connection.
+#   rdp-session start ID   connect, the password on standard input (in the foreground: the agent runs it in the
+#                          background); FreeRDP's output goes to /run/thinos-rdp/ID.log for the agent's status
+#   rdp-session stop ID    disconnect
+# Everything FreeRDP is given (the password too) goes to it on standard input (/args-from:stdin), never on a command
+# line. Its window's app ID names the connection (the shell's dock and panel find it by that). Certificates it has
+# seen are kept in /data/rdp (the user "rdp" only); nothing else is.
+set -u
+CONF=/data/thinos/connections.json
+RUN=/run/thinos-rdp
+HOME_DIR=/run/rdp
+action=${1:-}
+id=${2:-}
+case "$id" in ''|*[!a-z0-9]*) echo "rdp-session: bad connection id" >&2; exit 2 ;; esac
+PIDFILE=$RUN/$id.pid
+
+running() { [ -s "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; }
+stop() {
+    running || return 0
+    pid=$(cat "$PIDFILE")
+    # Ended on purpose: not an error to show (FreeRDP's output is appended, so this line stays)
+    echo "stopped" >> "$RUN/$id.log"
+    # The session's own process group: su and FreeRDP
+    kill -TERM -- "-$pid" 2>/dev/null
+    i=0; while kill -0 "$pid" 2>/dev/null && [ $i -lt 20 ]; do sleep 0.25; i=$((i + 1)); done
+    kill -KILL -- "-$pid" 2>/dev/null
+    return 0
+}
+
+case "$action" in
+    stop) stop; exit 0 ;;
+    start) ;;
+    *) echo "usage: rdp-session start|stop ID" >&2; exit 2 ;;
+esac
+
+c=$(jq -c --arg id "$id" 'map(select(.id == $id)) | .[0] // empty' "$CONF" 2>/dev/null)
+[ -n "$c" ] || { echo "rdp-session: no connection $id" >&2; exit 1; }
+# Already connected: nothing to do (the shell brings its window forward)
+if running; then exit 0; fi
+mkdir -p -m 0700 "$RUN"
+echo $$ > "$PIDFILE"
+IFS= read -r pass || true
+
+field() { printf '%s' "$c" | jq -r --arg k "$1" '.[$k] // "" | tostring'; }
+host=$(field host); port=$(field port); user=$(field username); domain=$(field domain); name=$(field name)
+
+cleanup() { rm -f "$PIDFILE"; }
+trap cleanup EXIT INT TERM
+
+# The user "rdp": a runtime folder in memory, and its saved certificates on thinos-data
+mkdir -p -m 0700 "$HOME_DIR" "$HOME_DIR/run" /data/rdp
+chown rdp:rdp "$HOME_DIR" "$HOME_DIR/run" /data/rdp
+chmod 0700 /data/rdp
+
+logger -t thinos-rdp "connecting to $host:${port:-3389}"
+{
+    echo "/v:$host:${port:-3389}"
+    [ -n "$user" ] && echo "/u:$user"
+    [ -n "$domain" ] && echo "/d:$domain"
+    [ -n "$pass" ] && echo "/p:$pass"
+    echo "/t:$name"
+    # The window fills the room the shell gives it, and the remote desktop follows its size
+    echo "/dynamic-resolution"
+    # A computer's certificate is taken the first time and must stay the same after that (Remote desktop panel:
+    # "Trust its new certificate" forgets it)
+    echo "/cert:tofu"
+    echo "/network:auto"
+    echo "/gfx"
+    echo "+clipboard"
+    echo "/sound:sys:alsa"
+    echo "/log-level:INFO"
+} | su -s /bin/sh rdp -c "cd $HOME_DIR && exec env -i HOME=$HOME_DIR XDG_RUNTIME_DIR=$HOME_DIR/run \
+    XDG_CONFIG_HOME=/data/rdp WAYLAND_DISPLAY=/run/thinos-display/wayland-0 XDG_SESSION_TYPE=wayland \
+    SDL_VIDEO_DRIVER=wayland SDL_APP_ID=thinos-rdp-$id LANG=en_NZ.UTF-8 PATH=/usr/bin:/bin /usr/bin/sdl-freerdp3 /args-from:stdin" \
+    >> "$RUN/$id.log" 2>&1
+rc=$?
+echo "exit $rc" >> "$RUN/$id.log"
+logger -t thinos-rdp "session with $host ended ($rc)"

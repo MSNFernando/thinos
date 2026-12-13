@@ -1,0 +1,112 @@
+#!/bin/sh
+# Remote desktops (RDP, FreeRDP; rdp/README.md), for the Remote desktop panel:
+#   GET  ?action=status (the default)        the saved connections, each with whether it's connected and why its
+#                                            last session ended, if it ended with an error
+#   POST ?action=save        {"id"?, "name", "host", "port", "username", "domain"}   add (no id) or change one
+#   POST ?action=delete      {"id"}
+#   POST ?action=connect     {"id", "password"}   the password goes to FreeRDP on standard input and isn't kept
+#   GET  ?action=disconnect&id=ID
+#   GET  ?action=forget-certificate&id=ID   trust the computer's new certificate at the next connection
+# Connections (no passwords) in /data/thinos/connections.json.
+. /usr/lib/thinos/agent-common.sh
+CONF=/data/thinos/connections.json
+RUN=/run/thinos-rdp
+
+body() {  # the request's JSON body
+    [ "${REQUEST_METHOD:-}" = POST ] && [ "${CONTENT_LENGTH:-0}" -gt 0 ] 2>/dev/null && [ "$CONTENT_LENGTH" -le 4096 ] \
+        || reply "400 Bad Request" '{"error":"send the details as a JSON body"}'
+    head -c "$CONTENT_LENGTH"
+}
+list() { [ -s "$CONF" ] && cat "$CONF" || echo '[]'; }
+save_list() {  # the new list on standard input
+    mkdir -p /data/thinos
+    cat > "$CONF.new" && jq -e 'type == "array"' "$CONF.new" >/dev/null && mv "$CONF.new" "$CONF" \
+        || reply "500 Internal Server Error" '{"error":"Couldn'"'"'t save the connections"}'
+}
+running() { [ -s "$RUN/$1.pid" ] && kill -0 "$(cat "$RUN/$1.pid")" 2>/dev/null; }
+valid_id() { case "$1" in ''|*[!a-z0-9]*) reply "400 Bad Request" '{"error":"no such connection"}' ;; esac
+    list | jq -e --arg id "$1" 'any(.[]; .id == $id)' >/dev/null || reply "404 Not Found" '{"error":"no such connection"}'; }
+
+# Why a session ended, from FreeRDP's output (nothing when it ended normally)
+ended() {
+    log=$RUN/$1.log
+    [ -s "$log" ] || return 0
+    grep -q '^exit 0$\|^stopped$' "$log" && return 0
+    if grep -q 'LOGON_FAILURE\|AUTHENTICATION_FAILED\|ACCOUNT_RESTRICTION\|WRONG_PASSWORD\|STATUS_LOGON' "$log"; then
+        echo "The user name or password wasn't accepted"
+    elif grep -q 'PASSWORD_EXPIRED\|PASSWORD_MUST_CHANGE\|PASSWORD_CERTAINLY_EXPIRED' "$log"; then
+        echo "The password has expired: change it on another computer first"
+    elif grep -q 'ACCOUNT_DISABLED\|ACCOUNT_LOCKED' "$log"; then
+        echo "The account is disabled or locked"
+    # (FreeRDP's note at a first connection also says "has changed": only a refused certificate counts)
+    elif grep -q 'certificate not trusted' "$log"; then
+        echo "CERT:The computer's certificate has changed since the last connection"
+    elif grep -q 'DNS_NAME_NOT_FOUND\|getaddrinfo\|Name does not resolve' "$log"; then
+        echo "The computer's name wasn't found"
+    elif grep -q 'CONNECT_TRANSPORT_FAILED\|CONNECT_FAILED\|connection refused\|Connection refused\|timed out\|No route' "$log"; then
+        echo "The computer couldn't be reached"
+    elif grep -q 'SECURITY_NEGO\|TLS_CONNECT_FAILED\|NEGO_' "$log"; then
+        echo "The computer refused the connection's security settings"
+    elif grep -q 'exit ' "$log"; then
+        grep -q 'LOGOFF\|DISCONNECT_BY_USER\|exit [12]$' "$log" || echo "The remote desktop ended unexpectedly"
+    fi
+}
+
+status() {
+    st='{}'
+    for id in $(list | jq -r '.[].id'); do
+        r=false; running "$id" && r=true
+        e=""; [ "$r" = false ] && e=$(ended "$id")
+        st=$(printf '%s' "$st" | jq -c --arg id "$id" --argjson r "$r" --arg e "$e" '.[$id] = {connected: $r, error: $e}')
+    done
+    reply "200 OK" "$(list | jq -c --argjson st "$st" '{connections: [.[] | . + $st[.id]]}')"
+}
+
+case "$(param action)" in
+    ''|status) status ;;
+    save)
+        b=$(body)
+        printf '%s' "$b" | jq -e '(.host | type == "string" and test("^[A-Za-z0-9._-]{1,253}$") and (test("^[-]") | not))
+            and ((.port // 3389) | tostring | test("^[0-9]{1,5}$")) and ((.port // 3389) | tonumber | . >= 1 and . <= 65535)
+            and ((.username // "") | type == "string" and length <= 128 and (explode | all(. >= 32)))
+            and ((.domain // "") | type == "string" and length <= 128 and (explode | all(. >= 32)))
+            and ((.name // "") | type == "string" and length <= 64 and (explode | all(. >= 32)))' >/dev/null 2>&1 \
+            || reply "400 Bad Request" '{"error":"Check the computer'"'"'s name or address and the port"}'
+        id=$(printf '%s' "$b" | jq -r '.id // ""')
+        if [ -z "$id" ]; then id=$(head -c 6 /dev/urandom | od -An -tx1 | tr -d ' \n'); else valid_id "$id"; fi
+        list | jq -c --arg id "$id" --argjson b "$b" '
+            ($b | {id: $id, name: ((.name // "") | if . == "" then $b.host else . end), host, port: ((.port // 3389) | tonumber),
+                   username: (.username // ""), domain: (.domain // "")}) as $c
+            | if any(.[]; .id == $id) then map(if .id == $id then $c else . end) else . + [$c] end' | save_list
+        logger -t thinos-agent "remote desktop connection saved"
+        status ;;
+    delete)
+        id=$(body | jq -r '.id // ""'); valid_id "$id"
+        /usr/lib/thinos/rdp-session stop "$id"
+        list | jq -c --arg id "$id" 'map(select(.id != $id))' | save_list
+        rm -f "$RUN/$id.log"
+        status ;;
+    connect)
+        b=$(body)
+        id=$(printf '%s' "$b" | jq -r '.id // ""'); valid_id "$id"
+        pass=$(printf '%s' "$b" | jq -r '.password // ""')
+        case "$pass" in *"
+"*) reply "400 Bad Request" '{"error":"The password can'"'"'t have a line break"}' ;; esac
+        if ! running "$id"; then
+            rm -f "$RUN/$id.log"
+            printf '%s\n' "$pass" | setsid /usr/lib/thinos/rdp-session start "$id" >/dev/null 2>&1 &
+            sleep 1
+        fi
+        status ;;
+    disconnect) id=$(param id); valid_id "$id"; /usr/lib/thinos/rdp-session stop "$id"; status ;;
+    forget-certificate)
+        id=$(param id); valid_id "$id"
+        hp=$(list | jq -r --arg id "$id" '.[] | select(.id == $id) | "\(.host) \(.port)"')
+        h=${hp% *}; p=${hp#* }
+        rm -f "/data/rdp/freerdp/server/${h}_${p}.pem"
+        [ -f /data/rdp/freerdp/known_hosts2 ] && sed -i "/^$(printf '%s' "$h" | sed 's/[.]/\\./g') $p /d" /data/rdp/freerdp/known_hosts2
+        rm -f "$RUN/$id.log"
+        logger -t thinos-agent "remote desktop certificate forgotten for $h:$p"
+        status ;;
+    *) reply "400 Bad Request" '{"error":"action must be status, save, delete, connect, disconnect or forget-certificate"}' ;;
+esac

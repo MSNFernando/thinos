@@ -1,6 +1,6 @@
 // thinOS's shell: the Wayland compositor and the desktop in one (docs/roadmap.md, M2). Run full screen on the
 // GPU (Qt's eglfs platform) by the thinos-shell service. App windows (xdg-shell) appear above the wallpaper;
-// the dock along the bottom opens panels for remote desktop, VPN (Tailscale), the network, settings and power. What the shell
+// the dock (bottom, left or right; it can hide itself) opens panels for remote desktop, VPN (Tailscale), the network, settings and power. What the shell
 // can't do as an unprivileged user (device details, shutting down) it asks the thinOS agent for (agent/).
 import QtQuick
 import QtQuick.Window
@@ -63,6 +63,7 @@ Window {
             onToplevelCreated: (toplevel, xdgSurface) => {
                 console.info("window opened:", toplevel.appId || "(no app id)")
                 windows.append({ shellSurface: xdgSurface, title: toplevel.title, appId: toplevel.appId })
+                windowsChanged++
             }
         }
         // Apps draw their own title bars (the browser's has its close button); the shell draws none
@@ -72,6 +73,23 @@ Window {
     }
 
     ListModel { id: windows }
+    // Counted again whenever a window opens, closes or names its app
+    property int windowsChanged: 0
+    // A remote desktop's window names its connection (rdp-session: SDL_APP_ID=thinos-rdp-ID); any other is the browser's
+    function remoteId(appId) { return (appId || "").indexOf("thinos-rdp-") === 0 ? appId.substring(11) : "" }
+    function windowsOf(kind, changed) {  // the indexes of the browser's windows ("browser") or a connection's (its id)
+        var r = []
+        for (var i = 0; i < windows.count; i++) {
+            var id = remoteId(windows.get(i).appId)
+            if (kind === "browser" ? id === "" : id === kind) r.push(i)
+        }
+        return r
+    }
+    function remoteWindowCount(changed) {
+        var n = 0
+        for (var i = 0; i < windows.count; i++) if (remoteId(windows.get(i).appId) !== "") n++
+        return n
+    }
 
     // The window in front is the one with the highest z; raising one also gives it the keyboard
     property int topZ: 0
@@ -114,23 +132,28 @@ Window {
                 // A dialog or pop-up that belongs to another window (a file picker, a sign-in window) keeps its own size,
                 // centred over the desktop; other windows are maximized above the dock
                 property bool child: !!shellSurface.toplevel.parentToplevel
-                property real area: screen.height - dock.height - 24
-                width: child ? implicitWidth : screen.width
-                height: child ? implicitHeight : area
-                x: child ? Math.max(0, (screen.width - width) / 2) : 0
-                y: child ? Math.max(0, (area - height) / 2) : 0
+                // The room the dock leaves (none when it hides itself)
+                property real areaW: screen.width - (screen.dockVertical ? screen.dockRoom : 0)
+                property real areaH: screen.height - (screen.dockVertical ? 0 : screen.dockRoom)
+                property real leftEdge: screen.dockSide === "left" ? screen.dockRoom : 0
+                width: child ? implicitWidth : areaW
+                height: child ? implicitHeight : areaH
+                x: child ? leftEdge + Math.max(0, (areaW - width) / 2) : leftEdge
+                y: child ? Math.max(0, (areaH - height) / 2) : 0
                 // Maximized, not full screen: full screen hides the browser's tabs and address bar. Sent again while the
                 // window has drawn nothing: a configure sent before the app's first commit can be missed (at start-up the
                 // timing makes that likely), and an app may not draw until it has one.
                 function configure() {
                     if (child) shellSurface.toplevel.sendConfigure(Qt.size(0, 0), [])
-                    else shellSurface.toplevel.sendMaximized(Qt.size(screen.width, area))
+                    else shellSurface.toplevel.sendMaximized(Qt.size(areaW, areaH))
                 }
                 Component.onCompleted: { configure(); z = ++screen.topZ; takeFocus() }
-                onAreaChanged: if (!child) configure()
+                onAreaWChanged: if (!child) configure()
+                onAreaHChanged: if (!child) configure()
                 onSurfaceDestroyed: {
                     console.info("window closed")
                     windows.remove(index)
+                    screen.windowsChanged++
                     screen.raiseTopmost()
                 }
                 Connections {
@@ -141,7 +164,11 @@ Window {
                 Connections {
                     target: win.shellSurface.toplevel
                     function onTitleChanged() { windows.setProperty(index, "title", win.shellSurface.toplevel.title) }
-                    function onAppIdChanged() { windows.setProperty(index, "appId", win.shellSurface.toplevel.appId) }
+                    function onAppIdChanged() {
+                        console.info("window's app:", win.shellSurface.toplevel.appId)
+                        windows.setProperty(index, "appId", win.shellSurface.toplevel.appId)
+                        screen.windowsChanged++
+                    }
                 }
             }
         }
@@ -153,8 +180,10 @@ Window {
     function toggle(name) { panel = (panel === name) ? "" : name }
     onPanelChanged: {
         if (panel === "network") { refreshNetwork(); wifiChosen = ""; wifiError = ""; wifi("scan") }
-        if (panel === "settings") { refreshAbout(); refreshUpdate(); browser(""); refreshPower() }
+        if (panel === "settings") { refreshAbout(); refreshUpdate(); browser(""); refreshPower(); refreshDock() }
+        if (panel === "") dockHold.restart()
         if (panel === "vpn") { vpnError = ""; refreshVpn() }
+        if (panel === "connect") { rdpError = ""; rdpChosen = ""; rdpEditing = null; rdp("status") }
         if (panel === "power") { powerPanel.doing = ""; powerPanel.error = "" }
     }
 
@@ -195,6 +224,42 @@ Window {
     Timer { interval: 5000; repeat: true; running: screen.panel === "network" && !screen.wifiBusy; onTriggered: screen.wifi("status") }
     function refreshNetwork() { agent("network", function(b, e) { networkInfo = b; networkError = e }) }
 
+    // Remote desktops (RDP through the agent): polled while the panel is open, and for a while after connecting (if
+    // the attempt fails, the panel opens again to say why)
+    property var rdpInfo: null
+    property string rdpError: ""
+    property string rdpChosen: ""      // the computer whose password is being typed
+    property var rdpEditing: null      // the computer being added ({}) or changed
+    // The computer just connected to, watched for a minute: a failure shows in a small window of FreeRDP's first, so
+    // a window opening doesn't mean the connection worked
+    property string rdpPending: ""
+    function rdp(action, body, done) {
+        agent("rdp?action=" + action, function(b, e) {
+            if (b) rdpInfo = b
+            rdpError = e
+            if (!e && done) done()
+            if (b && rdpPending !== "") {
+                for (var i = 0; i < b.connections.length; i++) {
+                    var c = b.connections[i]
+                    if (c.id === rdpPending && !c.connected) { rdpPending = ""; if (c.error) panel = "connect" }
+                }
+            }
+        }, body)
+    }
+    function rdpConnect(id, password) {
+        rdpChosen = ""
+        rdpPending = id
+        rdp("connect", { id: id, password: password }, function() { panel = "" })
+    }
+    Timer {
+        interval: 2000; repeat: true
+        // Not while a password or a computer's details are being typed: the list is made again at each answer
+        running: (screen.panel === "connect" && screen.rdpChosen === "" && screen.rdpEditing === null) || screen.rdpPending !== ""
+        onTriggered: screen.rdp("status")
+    }
+    // Given up on after a minute (a sign-in screen on the remote desktop can take that long to show)
+    Timer { interval: 60000; running: screen.rdpPending !== ""; onTriggered: screen.rdpPending = "" }
+
     // Tailscale (the VPN panel): polled while the panel is open, so signing in and connecting show as they happen
     property var vpnInfo: null
     property string vpnError: ""
@@ -226,6 +291,27 @@ Window {
         agent("browser" + (action ? "?action=" + action : ""), function(b, e) { if (b) browserInfo = b; browserError = e })
     }
     Timer { interval: 1500; running: screen.agentToken !== ""; onTriggered: screen.browser("") }
+
+    // ── the dock: bottom, left or right; always there, or hidden while a window is open until the pointer reaches its
+    // edge of the screen (a tap on that edge on a touch screen) (Settings › Dock) ──
+    property var dockInfo: null
+    property string dockSide: dockInfo ? dockInfo.position : "bottom"
+    property bool dockVertical: dockSide !== "bottom"
+    property bool dockAutoHide: !!dockInfo && dockInfo.autohide
+    // Hidden only when there's something to hide it for: a window open, no panel open, the pointer away from it
+    property bool dockShown: !dockAutoHide || windows.count === 0 || panel !== "" || dockHover.hovered || edgeHover.hovered
+                             || dockHold.running
+    // The room windows leave for the dock: none when it hides itself
+    property real dockRoom: dockAutoHide ? 0 : (dockVertical ? dock.width : dock.height) + 24
+    // Slides only once the settings are in (not from the bottom to the side at start-up)
+    property bool dockSettled: false
+    function refreshDock() { agent("dock", function(b, e) { if (b) dockInfo = b }) }
+    function setDock(q) { agent("dock?action=set&" + q, function(b, e) { if (b) dockInfo = b }) }
+    Timer { interval: 2000; running: screen.agentToken !== "" && !screen.dockInfo; repeat: true; triggeredOnStart: true; onTriggered: screen.refreshDock() }
+    onDockInfoChanged: if (!dockSettled) settle.start()
+    Timer { id: settle; interval: 300; onTriggered: screen.dockSettled = true }
+    // A moment's grace after the pointer leaves (or a panel closes), and longer after a tap on the edge
+    Timer { id: dockHold; interval: 700 }
 
     // ── power: dim, then the screen off, then (laptops) sleep, after so long without input (Settings › Power) ──
     property var powerInfo: null
@@ -273,12 +359,13 @@ Window {
     Rectangle {
         id: panelBox
         visible: screen.panel !== ""
-        anchors.horizontalCenter: parent.horizontalCenter
-        anchors.bottom: dock.top
-        anchors.bottomMargin: 12
-        width: Math.min(460, screen.width - 32)
-        // Taller than the room above the dock: it scrolls
-        height: Math.min(content.implicitHeight + 40, screen.height - dock.height - 52)
+        // Beside the dock: above it, or next to it on the left or right
+        x: screen.dockSide === "left" ? dock.width + 28 : screen.dockSide === "right" ? screen.width - dock.width - 28 - width
+           : (screen.width - width) / 2
+        y: screen.dockVertical ? (screen.height - height) / 2 : screen.height - dock.height - 28 - height
+        width: Math.min(460, screen.width - (screen.dockVertical ? dock.width + 60 : 32))
+        // Taller than the room it has: it scrolls
+        height: Math.min(content.implicitHeight + 40, screen.dockVertical ? screen.height - 32 : screen.height - dock.height - 52)
         radius: 18
         color: Qt.rgba(0.08, 0.08, 0.10, 0.88)
         border.color: Qt.rgba(1, 1, 1, 0.12)
@@ -313,6 +400,7 @@ Window {
                 Repeater {
                     model: windows
                     Rectangle {
+                        visible: screen.remoteId(model.appId) === ""
                         width: parent.width; height: 40; radius: 10
                         property bool front: { var it = windowItems.itemAt(index); return !!it && it.z === screen.topZ }
                         color: rowHover.hovered ? Qt.rgba(1, 1, 1, 0.16) : (front ? Qt.rgba(1, 1, 1, 0.10) : Qt.rgba(1, 1, 1, 0.04))
@@ -329,14 +417,133 @@ Window {
                 PanelButton { text: "New window"; onClicked: { screen.panel = ""; screen.browser("new") } }
             }
 
-            // Remote desktop: the next release (M3)
-            Text {
+            // Remote desktop (RDP): the saved computers; connect (the password is asked each time), show, disconnect;
+            // add, change or remove one
+            Column {
+                id: rdpPanel
                 visible: screen.panel === "connect"
                 width: parent.width
-                wrapMode: Text.WordWrap
-                color: Qt.rgba(1, 1, 1, 0.8)
-                font.pixelSize: 14
-                text: "Connecting to a remote desktop (RDP and SPICE, full screen, with sound and USB) comes in the next thinOS release."
+                spacing: 10
+                property var list: screen.rdpInfo ? screen.rdpInfo.connections : []
+                Text {
+                    visible: screen.rdpError !== ""
+                    text: screen.rdpError; color: "#fca5a5"; font.pixelSize: 14; width: parent.width; wrapMode: Text.Wrap
+                }
+                Text {
+                    visible: !!screen.rdpInfo && rdpPanel.list.length === 0 && screen.rdpEditing === null
+                    width: parent.width; wrapMode: Text.Wrap; color: Qt.rgba(1, 1, 1, 0.7); font.pixelSize: 14
+                    text: "Add the computers you connect to (Windows Remote Desktop, or any RDP server)."
+                }
+                Repeater {
+                    model: screen.rdpEditing === null ? rdpPanel.list : []
+                    Rectangle {
+                        id: rdpRow
+                        width: rdpPanel.width
+                        height: rdpCol.implicitHeight + 20
+                        radius: 12
+                        color: Qt.rgba(1, 1, 1, screen.rdpChosen === modelData.id ? 0.10 : 0.05)
+                        property bool connected: modelData.connected
+                        property int windowIndex: { var w = screen.windowsOf(modelData.id, screen.windowsChanged); return w.length ? w[0] : -1 }
+                        Column {
+                            id: rdpCol
+                            x: 12; y: 10
+                            width: parent.width - 24
+                            spacing: 8
+                            Row {
+                                width: parent.width
+                                spacing: 8
+                                Column {
+                                    width: parent.width - rdpButtons.width - 8
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    Text { width: parent.width; text: modelData.name; color: "white"; font.pixelSize: 15; font.weight: Font.DemiBold; elide: Text.ElideRight }
+                                    Text {
+                                        width: parent.width; elide: Text.ElideRight; color: Qt.rgba(1, 1, 1, 0.6); font.pixelSize: 13
+                                        text: (modelData.username ? (modelData.domain ? modelData.domain + "\\" : "") + modelData.username + " on " : "")
+                                              + modelData.host + (modelData.port !== 3389 ? ":" + modelData.port : "")
+                                              + (rdpRow.connected ? (rdpRow.windowIndex >= 0 ? " · connected" : " · connecting…") : "")
+                                    }
+                                }
+                                Row {
+                                    id: rdpButtons
+                                    spacing: 6
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    PanelButton {
+                                        visible: rdpRow.connected && rdpRow.windowIndex >= 0; text: "Show"
+                                        onClicked: { screen.panel = ""; screen.raiseWindow(rdpRow.windowIndex) }
+                                    }
+                                    PanelButton { visible: rdpRow.connected; text: "Disconnect"; onClicked: screen.rdp("disconnect&id=" + modelData.id) }
+                                    PanelButton {
+                                        visible: !rdpRow.connected && screen.rdpChosen !== modelData.id; text: "Connect"
+                                        onClicked: { screen.rdpChosen = modelData.id; screen.rdpError = "" }
+                                    }
+                                }
+                            }
+                            Text {
+                                visible: !rdpRow.connected && !!modelData.error
+                                width: parent.width; wrapMode: Text.Wrap; color: "#fca5a5"; font.pixelSize: 13
+                                text: (modelData.error || "").replace(/^CERT:/, "")
+                            }
+                            PanelButton {
+                                visible: !rdpRow.connected && (modelData.error || "").indexOf("CERT:") === 0
+                                text: "Trust its new certificate"
+                                onClicked: screen.rdp("forget-certificate&id=" + modelData.id)
+                            }
+                            // The password, asked at each connection (not kept)
+                            Row {
+                                visible: screen.rdpChosen === modelData.id && !rdpRow.connected
+                                spacing: 8
+                                TextBox {
+                                    id: rdpPass
+                                    width: rdpCol.width - 190
+                                    placeholder: "Password"; password: true
+                                    onVisibleChanged: if (visible) { text = ""; focusInput() }
+                                    onAccepted: screen.rdpConnect(modelData.id, text)
+                                }
+                                PanelButton { text: "Connect"; onClicked: screen.rdpConnect(modelData.id, rdpPass.text) }
+                                PanelButton { text: "Cancel"; onClicked: screen.rdpChosen = "" }
+                            }
+                            Row {
+                                visible: screen.rdpChosen === modelData.id && !rdpRow.connected
+                                spacing: 8
+                                PanelButton { text: "Change"; onClicked: screen.rdpEditing = modelData }
+                                PanelButton { text: "Remove"; danger: true; onClicked: screen.rdp("delete", { id: modelData.id }) }
+                            }
+                        }
+                    }
+                }
+                PanelButton {
+                    visible: screen.rdpEditing === null
+                    text: "Add a computer"
+                    onClicked: { screen.rdpChosen = ""; screen.rdpEditing = ({}) }
+                }
+                // Adding or changing a computer
+                Column {
+                    visible: screen.rdpEditing !== null
+                    width: parent.width
+                    spacing: 8
+                    property var c: screen.rdpEditing || ({})
+                    onCChanged: {
+                        rdpName.text = c.name || ""; rdpHost.text = c.host || ""; rdpPort.text = c.port ? String(c.port) : "3389"
+                        rdpUser.text = c.username || ""; rdpDomain.text = c.domain || ""
+                        if (screen.rdpEditing !== null) rdpHost.focusInput()
+                    }
+                    function save() {
+                        screen.rdp("save", { id: c.id || "", name: rdpName.text.trim(), host: rdpHost.text.trim(),
+                                             port: parseInt(rdpPort.text) || 3389, username: rdpUser.text.trim(), domain: rdpDomain.text.trim() },
+                                   function() { screen.rdpEditing = null })
+                    }
+                    Text { text: parent.c.id ? "Change " + (parent.c.name || "") : "Add a computer"; color: "white"; font.pixelSize: 15; font.weight: Font.DemiBold }
+                    LabelledBox { label: "Computer"; TextBox { id: rdpHost; width: parent.width - 132; placeholder: "Name or address" } }
+                    LabelledBox { label: "Port"; TextBox { id: rdpPort; width: 90; placeholder: "3389" } }
+                    LabelledBox { label: "User name"; TextBox { id: rdpUser; width: parent.width - 132; placeholder: "Optional" } }
+                    LabelledBox { label: "Domain"; TextBox { id: rdpDomain; width: parent.width - 132; placeholder: "Optional" } }
+                    LabelledBox { label: "Shown as"; TextBox { id: rdpName; width: parent.width - 132; placeholder: "The computer's name"; onAccepted: parent.parent.save() } }
+                    Row {
+                        spacing: 8
+                        PanelButton { text: "Save"; onClicked: parent.parent.save() }
+                        PanelButton { text: "Cancel"; onClicked: { screen.rdpEditing = null; screen.rdpError = "" } }
+                    }
+                }
             }
 
             // VPN (Tailscale)
@@ -564,6 +771,35 @@ Window {
                 Field { visible: !!parent.i; label: "Settings"; value: parent.i ? (parent.i.settingsKept ? "Kept on this device" : "Not kept (no data partition)") : "" }
                 Field { visible: !!parent.i; label: "Running for"; value: parent.i ? screen.duration(parent.i.uptimeSeconds) : "" }
 
+                // The dock
+                Rectangle { width: parent.width; height: 1; color: Qt.rgba(1, 1, 1, 0.12) }
+                Text { text: "Dock"; color: "white"; font.pixelSize: 15; font.weight: Font.DemiBold }
+                Repeater {
+                    model: [
+                        { key: "position", label: "Position", choices: [["left", "Left"], ["bottom", "Bottom"], ["right", "Right"]] },
+                        { key: "autohide", label: "Auto-hide", choices: [[true, "On"], [false, "Off"]] }
+                    ]
+                    Row {
+                        spacing: 6
+                        property var row: modelData
+                        Text { text: modelData.label; width: 120; color: Qt.rgba(1, 1, 1, 0.6); font.pixelSize: 14; anchors.verticalCenter: parent.verticalCenter }
+                        Repeater {
+                            model: modelData.choices
+                            Rectangle {
+                                width: dLabel.implicitWidth + 18; height: 30; radius: 10
+                                color: screen.dockInfo && screen.dockInfo[parent.row.key] === modelData[0] ? Qt.rgba(1, 1, 1, 0.26) : Qt.rgba(1, 1, 1, 0.08)
+                                Text { id: dLabel; anchors.centerIn: parent; text: modelData[1]; color: "white"; font.pixelSize: 13 }
+                                TapHandler { onTapped: screen.setDock(parent.parent.row.key + "=" + modelData[0]) }
+                            }
+                        }
+                    }
+                }
+                Text {
+                    visible: screen.dockAutoHide
+                    width: parent.width; wrapMode: Text.Wrap; font.pixelSize: 13; color: Qt.rgba(1, 1, 1, 0.6)
+                    text: "While a window is open, the dock hides. Move the pointer to the " + screen.dockSide + " edge of the screen (or tap it) to bring it back."
+                }
+
                 // Power
                 Rectangle { width: parent.width; height: 1; color: Qt.rgba(1, 1, 1, 0.12) }
                 Text { text: "Power"; color: "white"; font.pixelSize: 15; font.weight: Font.DemiBold }
@@ -712,22 +948,43 @@ Window {
     }
 
     // ── the dock ────────────────────────────────────────────────────────────
+    // The edge it comes back from when it hides itself: the pointer there (or a tap, on a touch screen)
+    Item {
+        visible: screen.dockAutoHide
+        x: screen.dockSide === "right" ? screen.width - width : 0
+        y: screen.dockVertical ? 0 : screen.height - height
+        width: screen.dockVertical ? 3 : screen.width
+        height: screen.dockVertical ? screen.height : 3
+        HoverHandler { id: edgeHover; onHoveredChanged: if (!hovered) dockHold.restart() }
+        TapHandler {
+            acceptedDevices: PointerDevice.TouchScreen
+            onTapped: { dockHold.interval = 4000; dockHold.restart() }
+        }
+    }
     Rectangle {
         id: dock
-        anchors.horizontalCenter: parent.horizontalCenter
-        anchors.bottom: parent.bottom
-        anchors.bottomMargin: 16
-        height: 72
-        width: row.width + 32
+        property real shownX: screen.dockSide === "left" ? 16 : screen.dockSide === "right" ? screen.width - width - 16 : (screen.width - width) / 2
+        property real shownY: screen.dockVertical ? (screen.height - height) / 2 : screen.height - height - 16
+        x: screen.dockShown || !screen.dockVertical ? shownX : (screen.dockSide === "left" ? -width - 8 : screen.width + 8)
+        y: screen.dockShown || screen.dockVertical ? shownY : screen.height + 8
+        Behavior on x { enabled: screen.dockSettled; NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+        Behavior on y { enabled: screen.dockSettled; NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+        width: screen.dockVertical ? 72 : row.width + 32
+        height: screen.dockVertical ? row.height + 32 : 72
+        HoverHandler { id: dockHover; onHoveredChanged: if (!hovered) { dockHold.interval = 700; dockHold.restart() } }
         radius: 22
         color: Qt.rgba(0.08, 0.08, 0.10, 0.72)
         border.color: Qt.rgba(1, 1, 1, 0.12)
         border.width: 1
 
-        Row {
+        // One row, or one column at the side of the screen
+        Grid {
             id: row
             anchors.centerIn: parent
             spacing: 10
+            columns: screen.dockVertical ? 1 : 100
+            horizontalItemAlignment: Grid.AlignHCenter
+            verticalItemAlignment: Grid.AlignVCenter
 
             Repeater {
                 model: [
@@ -742,22 +999,24 @@ Window {
                     open: modelData.panel !== "" && screen.panel === modelData.panel
                     badge: modelData.panel === "settings" && !!screen.updateInfo && screen.updateInfo.state === "ready"
                     // The browser's windows: a dot when it's open, and how many when more than one
-                    windowCount: modelData.icon === "browser" ? windows.count : 0
+                    // and the remote desktops'
+                    windowCount: modelData.icon === "browser" ? screen.windowsOf("browser", screen.windowsChanged).length
+                                 : modelData.icon === "connect" ? screen.remoteWindowCount(screen.windowsChanged) : 0
                     onActivated: {
                         if (modelData.panel !== "") { screen.toggle(modelData.panel); return }
                         // The browser: not open → open it; one window → bring it forward; several → choose one
-                        if (windows.count === 0) { screen.panel = ""; screen.browser("open") }
-                        else if (windows.count === 1) { screen.panel = ""; screen.raiseWindow(0) }
+                        var w = screen.windowsOf("browser", screen.windowsChanged)
+                        if (w.length === 0) { screen.panel = ""; screen.browser("open") }
+                        else if (w.length === 1) { screen.panel = ""; screen.raiseWindow(w[0]) }
                         else screen.toggle("windows")
                     }
                 }
             }
 
-            Rectangle { width: 1; height: 40; anchors.verticalCenter: parent.verticalCenter; color: Qt.rgba(1, 1, 1, 0.18) }
+            Rectangle { width: screen.dockVertical ? 40 : 1; height: screen.dockVertical ? 1 : 40; color: Qt.rgba(1, 1, 1, 0.18) }
 
             Column {
-                anchors.verticalCenter: parent.verticalCenter
-                width: 96
+                width: screen.dockVertical ? 56 : 96
                 Text {
                     id: clock
                     anchors.horizontalCenter: parent.horizontalCenter
@@ -771,11 +1030,12 @@ Window {
                     anchors.horizontalCenter: parent.horizontalCenter
                     color: Qt.rgba(1, 1, 1, 0.7)
                     font.pixelSize: 12
-                    text: Qt.formatDate(new Date(), "ddd d MMM")
+                    property string format: screen.dockVertical ? "d MMM" : "ddd d MMM"
+                    text: Qt.formatDate(new Date(), format)
                 }
                 Timer {
                     interval: 10000; running: true; repeat: true
-                    onTriggered: { clock.text = Qt.formatTime(new Date(), "HH:mm"); date.text = Qt.formatDate(new Date(), "ddd d MMM") }
+                    onTriggered: { clock.text = Qt.formatTime(new Date(), "HH:mm"); date.text = Qt.formatDate(new Date(), date.format) }
                 }
             }
 
@@ -831,6 +1091,38 @@ Window {
         Accessible.role: Accessible.Button
         Accessible.name: label
         Accessible.onPressAction: btn.activated()
+    }
+
+    // A text box (a placeholder while empty)
+    component TextBox: Rectangle {
+        id: tb
+        property alias text: tbInput.text
+        property string placeholder
+        property bool password: false
+        signal accepted()
+        function focusInput() { tbInput.forceActiveFocus() }
+        width: 200; height: 36; radius: 10; color: Qt.rgba(1, 1, 1, 0.10)
+        border.color: tbInput.activeFocus ? "#60a5fa" : Qt.rgba(1, 1, 1, 0.2)
+        TextInput {
+            id: tbInput
+            anchors.fill: parent; anchors.margins: 10
+            echoMode: tb.password ? TextInput.Password : TextInput.Normal
+            color: "white"; font.pixelSize: 14; clip: true
+            // Tab goes to the next box, and what's there is selected, ready to be typed over
+            activeFocusOnTab: true
+            onActiveFocusChanged: if (activeFocus) selectAll()
+            onAccepted: tb.accepted()
+            Text { visible: !tbInput.text; text: tb.placeholder; color: Qt.rgba(1, 1, 1, 0.4); font.pixelSize: 14 }
+        }
+        TapHandler { onTapped: tbInput.forceActiveFocus() }
+    }
+    // A label, then what's given (a text box) on the same line
+    component LabelledBox: Row {
+        id: lb
+        property string label
+        width: parent ? parent.width : 0
+        spacing: 12
+        Text { width: 120; text: lb.label; color: Qt.rgba(1, 1, 1, 0.6); font.pixelSize: 14; anchors.verticalCenter: parent.verticalCenter }
     }
 
     // A label and its value on one line

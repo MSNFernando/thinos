@@ -53,7 +53,10 @@ initramfs until the shell starts; Shift at power-on shows GRUB's menu, which als
 ## M3: Connect
 
 - **Remote desktops:** RDP (FreeRDP) and SPICE, full screen, with USB redirection, sound and several monitors to
-  check early.
+  check early. **RDP done in 0.2.7** (2026-12-14, owner's request; `rdp/README.md`): FreeRDP 3's SDL client as the
+  user `rdp`, a window per saved computer that the remote desktop resizes to, sound (ALSA) and the clipboard;
+  saved computers without passwords (typed at each connection, passed on standard input); certificates trusted
+  the first time and refused if they change. Still to come: SPICE, USB redirection, several monitors.
 - **Connection list:** saved hosts, or a desktop service speaking thinOS's broker API (vBase Workspaces when it
   exists).
 - **WireGuard:** a tunnel set up in Settings (or from the broker) before connecting.
@@ -64,6 +67,14 @@ initramfs until the shell starts; Shift at power-on shows GRUB's menu, which als
   The device's tailnet name is `thinos-` and the end of its MAC address. Later: a pre-authorised key so many
   devices enrol at once, and MagicDNS names.
 - Connect starts straight into the connection screen; signing out returns there.
+
+## The dock (Connect, 0.2.7)
+
+Done in 0.2.7 (2026-12-14, owner's request): Settings › Dock puts the dock at the bottom, left or right of the
+screen (a column at the sides, the panels beside it), and can hide it automatically: while a window is open the
+dock slides away and windows take the whole screen; it comes back while the pointer is at its edge (a tap on that
+edge on a touch screen) and stays while a panel is open. With no window open it always shows. Settings in
+`/data/thinos/dock.conf` (the agent's `dock` handler).
 
 ## M4: updates
 

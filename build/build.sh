@@ -25,12 +25,13 @@ DATA_MIB=256
 # drivers, llvmpipe where there's no GPU), libinput for keyboard and mouse; Tailscale for the VPN panel (qrencode for
 # its sign-in QR code, jq to read its status); curl and minisign for updates; Chromium for the web browser
 # (browser/README.md); iwd for Wi-Fi (with D-Bus, which it needs, and openresolv, through which it and udhcpc set
-# the DNS servers); the remote desktop client comes in M3
+# the DNS servers); FreeRDP (its SDL client, sdl-freerdp3) for remote desktops, ALSA for their sound
 PACKAGES="alpine-base linux-lts linux-firmware-none eudev busybox-openrc busybox-extras openrc kmod e2fsprogs dosfstools tzdata ca-certificates
  qt6-qtdeclarative qt6-qtwayland qt6-qtsvg qt6-qtimageformats mesa-dri-gallium mesa-egl mesa-gbm libinput font-dejavu
  tailscale tailscale-openrc libqrencode-tools jq curl minisign
  chromium
- iwd iwd-openrc dbus dbus-openrc openresolv wireless-regdb"
+ iwd iwd-openrc dbus dbus-openrc openresolv wireless-regdb
+ freerdp alsa-lib"
 
 log() { echo "==> $*"; }
 
@@ -131,6 +132,10 @@ for g in wayland video; do chroot "$ROOT" addgroup browser "$g"; done
 mkdir -p "$ROOT/etc/chromium/policies/managed" "$ROOT/usr/lib/thinos"
 install -m 0644 "$HERE/../browser/policy.json" "$ROOT/etc/chromium/policies/managed/thinos.json"
 install -m 0755 "$HERE/../browser/browser-session" "$ROOT/usr/lib/thinos/browser-session"
+# Remote desktops (rdp/): FreeRDP as the user "rdp", on the shell's display, with sound
+chroot "$ROOT" adduser -D -H -h /run/rdp -s /sbin/nologin -g "thinOS remote desktop" rdp
+for g in wayland video audio; do chroot "$ROOT" addgroup rdp "$g"; done
+install -m 0755 "$HERE/../rdp/rdp-session" "$ROOT/usr/lib/thinos/rdp-session"
 mkdir -p "$ROOT/usr/share/thinos/wallpapers"
 cp -r "$HERE/../shell" "$ROOT/usr/share/thinos/shell"
 rm -rf "$ROOT/usr/share/thinos/shell/plugin"
