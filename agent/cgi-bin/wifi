@@ -1,0 +1,103 @@
+#!/bin/sh
+# Wi-Fi, for the Network panel (iwd, through iwctl):
+#   GET  ?action=status (the default)   the adapter, whether it's on, the connection, nearby and saved networks
+#   GET  ?action=scan                   look for networks again
+#   GET  ?action=power&on=1|0           switch Wi-Fi on or off
+#   POST ?action=connect  {"ssid": "…", "passphrase": "…"}   join (the passphrase only for a new secured network)
+#   POST ?action=forget   {"ssid": "…"}                        forget a saved network
+# A new network's passphrase goes to iwd on iwctl's command line: /proc is mounted with hidepid=invisible
+# (thinos-agent), so only root can see root's processes. iwd then saves the network itself (root only, on
+# thinos-data); a file written here instead isn't taken (iwd 3 asked for the passphrase again).
+. /usr/lib/thinos/agent-common.sh
+
+# The first wireless adapter, if there is one
+dev=""
+for d in /sys/class/net/*; do [ -d "$d/wireless" ] && { dev=$(basename "$d"); break; }; done
+
+iwc() { iwctl "$@" 2>&1 | tr -d '\033' | sed 's/\[[0-9;]*m//g'; }
+
+# Rows of a table iwctl prints (after its header and dashes), fields split on runs of two or more spaces, as TSV.
+# The connected network's row starts with ">": dropped first, or the name would land in the second field.
+rows() { awk 'BEGIN { n = 0 } /^-+$/ { n++; next } n >= 2 && NF { sub(/^ +/, ""); sub(/^> +/, ""); gsub(/  +/, "\t"); print }'; }
+
+body() {  # the request's JSON body
+    [ "${REQUEST_METHOD:-}" = POST ] && [ "${CONTENT_LENGTH:-0}" -gt 0 ] 2>/dev/null && [ "$CONTENT_LENGTH" -le 4096 ] \
+        || reply "400 Bad Request" '{"error":"send the details as a JSON body"}'
+    head -c "$CONTENT_LENGTH"
+}
+
+# iwd's file name for a network: the name itself when it's only letters, digits, spaces, "_" and "-" (iwd saved
+# "Cafe Wi-Fi.psk"), otherwise "=" and its bytes in hex
+psk_file() {
+    if printf '%s' "$1" | grep -qx '[A-Za-z0-9 _-]*'; then echo "/data/iwd/$1.psk"
+    else echo "/data/iwd/=$(printf '%s' "$1" | od -An -tx1 | tr -d ' \n').psk"; fi
+}
+
+status() {
+    [ -n "$dev" ] || reply "200 OK" '{"adapter":false}'
+    # iwctl's property tables: "[*] Name   value" (the * marks a property that can be set)
+    powered=$(iwc device "$dev" show | sed -n 's/.* Powered  *\([a-z]*\).*/\1/p')
+    st=$(iwc station "$dev" show)
+    state=$(printf '%s\n' "$st" | sed -n 's/.* State  *\([a-z]*\).*/\1/p')
+    current=$(printf '%s\n' "$st" | sed -n 's/.* Connected network  *//p' | sed 's/ *$//')
+    nets=$(iwc station "$dev" get-networks | rows | \
+        jq -R -s -c 'split("\n") | map(select(length > 0) | split("\t") | {ssid: .[0], security: .[1],
+            signal: ((.[2] // "") | length)})')
+    known=$(iwc known-networks list | rows | jq -R -s -c 'split("\n") | map(select(length > 0) | split("\t")[0])')
+    reply "200 OK" "$(jq -n -c --arg dev "$dev" --arg powered "$powered" --arg state "$state" --arg current "$current" \
+        --argjson nets "${nets:-[]}" --argjson known "${known:-[]}" '{adapter: true, device: $dev, on: ($powered == "on"),
+        state: $state, connected: (if $state == "connected" then $current else "" end),
+        networks: ($nets | map(. + {saved: (.ssid as $s | $known | index($s) != null)})), saved: $known}')"
+}
+
+case "$(param action)" in
+    ''|status) status ;;
+    scan)
+        [ -n "$dev" ] || reply "404 Not Found" '{"error":"No Wi-Fi adapter"}'
+        iwctl station "$dev" scan >/dev/null 2>&1
+        sleep 3
+        status ;;
+    power)
+        [ -n "$dev" ] || reply "404 Not Found" '{"error":"No Wi-Fi adapter"}'
+        case "$(param on)" in 1) v=on ;; 0) v=off ;; *) reply "400 Bad Request" '{"error":"on must be 1 or 0"}' ;; esac
+        iwctl device "$dev" set-property Powered "$v" >/dev/null 2>&1
+        sleep 1
+        status ;;
+    connect)
+        [ -n "$dev" ] || reply "404 Not Found" '{"error":"No Wi-Fi adapter"}'
+        b=$(body)
+        ssid=$(printf '%s' "$b" | jq -r '.ssid // ""')
+        pass=$(printf '%s' "$b" | jq -r '.passphrase // ""')
+        n=$(printf '%s' "$ssid" | wc -c)
+        [ "$n" -ge 1 ] && [ "$n" -le 32 ] && ! printf '%s' "$ssid" | grep -q '[[:cntrl:]]' \
+            || reply "400 Bad Request" '{"error":"That network name isn'"'"'t valid"}'
+        if [ -n "$pass" ]; then
+            n=$(printf '%s' "$pass" | wc -c)
+            [ "$n" -ge 8 ] && [ "$n" -le 63 ] && ! printf '%s' "$pass" | grep -q '[[:cntrl:]]' \
+                || reply "400 Bad Request" '{"error":"A Wi-Fi password is 8 to 63 characters"}'
+            grep -qw hidepid=invisible /proc/mounts || grep -q 'hidepid=2' /proc/mounts \
+                || reply "500 Internal Server Error" '{"error":"The system isn'"'"'t set up to take a password safely"}'
+            out=$(timeout 30 iwctl --passphrase "$pass" station "$dev" connect "$ssid" 2>&1 </dev/null)
+        else
+            out=$(timeout 30 iwctl station "$dev" connect "$ssid" 2>&1 </dev/null)
+        fi
+        rc=$?
+        out=$(printf '%s' "$out" | tr -d '\033' | sed 's/\[[0-9;]*m//g')
+        if [ $rc -ne 0 ]; then
+            logger -t thinos-agent "Wi-Fi: couldn't join a network: $(printf '%s' "$out" | head -1)"
+            case "$out" in
+                *"not found"*|*"Not found"*) reply "404 Not Found" '{"error":"That network isn'"'"'t in range"}' ;;
+                *passphrase*|*Passphrase*) reply "401 Unauthorized" '{"error":"This network needs its password"}' ;;
+                *) reply "502 Bad Gateway" '{"error":"Couldn'"'"'t connect. Check the password and try again."}' ;;
+            esac
+        fi
+        logger -t thinos-agent "Wi-Fi: joined a network"
+        status ;;
+    forget)
+        b=$(body)
+        ssid=$(printf '%s' "$b" | jq -r '.ssid // ""')
+        [ -n "$ssid" ] || reply "400 Bad Request" '{"error":"Which network?"}'
+        iwctl known-networks "$ssid" forget >/dev/null 2>&1 || rm -f "$(psk_file "$ssid")"
+        status ;;
+    *) reply "400 Bad Request" '{"error":"action must be status, scan, power, connect or forget"}' ;;
+esac

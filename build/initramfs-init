@@ -79,6 +79,8 @@ if data=$(part thinos-data); then
     debug "found $data"
     mount -t ext4 -o noatime,nodev,nosuid "$data" /newroot/data || say "thinos-data didn't mount; settings won't be kept"
 fi
+# Wi-Fi's saved networks (iwd's state; root only)
+mkdir -p /newroot/data/iwd && chmod 0700 /newroot/data/iwd
 debug "data mounted"
 echo "$slot" > /newroot/etc/thinos-slot
 
