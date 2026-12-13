@@ -133,6 +133,17 @@ install -m 0644 "$HERE/../browser/policy.json" "$ROOT/etc/chromium/policies/mana
 install -m 0755 "$HERE/../browser/browser-session" "$ROOT/usr/lib/thinos/browser-session"
 mkdir -p "$ROOT/usr/share/thinos/wallpapers"
 cp -r "$HERE/../shell" "$ROOT/usr/share/thinos/shell"
+rm -rf "$ROOT/usr/share/thinos/shell/plugin"
+# The shell's native part (shell/plugin: idle time and screen power), compiled here against the same Alpine Qt;
+# the compilers stay in this build container
+log "the shell's plugin (ThinOS.Power)"
+apk add -q qt6-qtbase-dev qt6-qtbase-private-dev qt6-qtdeclarative-dev cmake g++ samurai
+cmake -S "$HERE/../shell/plugin" -B "$WORK/plugin" -G Ninja -DCMAKE_BUILD_TYPE=Release > "$WORK/plugin.log" 2>&1 \
+    && cmake --build "$WORK/plugin" >> "$WORK/plugin.log" 2>&1 || { cat "$WORK/plugin.log"; exit 1; }
+P="$ROOT/usr/lib/qt6/qml/ThinOS/Power"
+mkdir -p "$P"
+install -m 0755 "$WORK/plugin/ThinOS/Power/libthinospower.so" "$P/"
+install -m 0644 "$WORK/plugin/ThinOS/Power/qmldir" "$WORK/plugin/ThinOS/Power/thinospower.qmltypes" "$P/"
 cp "$HERE/../wallpapers/1920x1080/ember-light.webp" "$ROOT/usr/share/thinos/wallpapers/"
 install -m 0755 "$HERE/thinos-shell" "$ROOT/etc/init.d/thinos-shell"
 # The agent: what the shell asks the system for (agent/; served on 127.0.0.1 only). Only cgi-bin is under httpd's
@@ -141,6 +152,10 @@ mkdir -p "$ROOT/usr/share/thinos/agent/cgi-bin" "$ROOT/usr/lib/thinos"
 install -m 0755 "$HERE/../agent/cgi-bin/"* "$ROOT/usr/share/thinos/agent/cgi-bin/"
 install -m 0644 "$HERE/../agent/common.sh" "$ROOT/usr/lib/thinos/agent-common.sh"
 install -m 0755 "$HERE/thinos-agent" "$ROOT/etc/init.d/thinos-agent"
+# Power: sleep, and what closing the lid does (busybox acpid names it LID/00000080 and runs that under /etc/acpi)
+install -m 0755 "$HERE/suspend" "$HERE/lid" "$ROOT/usr/lib/thinos/"
+mkdir -p "$ROOT/etc/acpi/LID"
+ln -sf /usr/lib/thinos/lid "$ROOT/etc/acpi/LID/00000080"
 # Updates (M4): the updater, the key its lists are signed with, and its schedule (every 6 hours; each device then
 # waits a random time of its own, so they don't all fetch at once)
 install -m 0755 "$HERE/thinos-update" "$ROOT/usr/sbin/thinos-update"
@@ -166,7 +181,7 @@ for s in modules sysctl hostname bootmisc syslog networking; do chroot "$ROOT" r
 chroot "$ROOT" rc-update -q add thinos-up default
 chroot "$ROOT" rc-update -q add thinos-agent default
 chroot "$ROOT" rc-update -q add tailscale default
-for s in dbus iwd; do chroot "$ROOT" rc-update -q add "$s" default; done
+for s in dbus iwd acpid; do chroot "$ROOT" rc-update -q add "$s" default; done
 chroot "$ROOT" rc-update -q add crond default
 chroot "$ROOT" rc-update -q add thinos-shell default
 for s in mount-ro killprocs savecache; do chroot "$ROOT" rc-update -q add "$s" shutdown; done

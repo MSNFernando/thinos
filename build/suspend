@@ -1,0 +1,7 @@
+#!/bin/sh
+# Sleep (suspend to RAM, or the kernel's freeze where the firmware has no S3). Wakes on the keyboard, the power
+# button or opening the lid. Used by the agent (power?action=suspend) and by acpid when the lid closes (lid).
+logger -t thinos "going to sleep"
+if grep -qw mem /sys/power/state; then echo mem > /sys/power/state
+else echo freeze > /sys/power/state; fi
+logger -t thinos "woke up"
