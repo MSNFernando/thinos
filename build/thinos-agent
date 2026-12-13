@@ -1,0 +1,25 @@
+#!/sbin/openrc-run
+# The thinOS agent: what the shell (unprivileged) asks the system for, through busybox httpd on 127.0.0.1:8173
+# only (agent/cgi-bin): about this device, the network, shut down and restart. Each request needs the token made
+# here at start-up, which only the shell's user can read.
+
+description="thinOS agent for the shell"
+supervisor=supervise-daemon
+command=/bin/busybox-extras
+command_args="httpd -f -p 127.0.0.1:8173 -h /usr/share/thinos/agent"
+respawn_delay=2
+respawn_max=0
+
+depend() {
+    need localmount
+    before thinos-shell
+}
+
+start_pre() {
+    checkpath -d -m 0700 -o root:root /run/thinos-agent
+    checkpath -d -m 0700 -o thinos:thinos /run/thinos
+    token=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
+    ( umask 077; printf '%s' "$token" > /run/thinos-agent/token )
+    ( umask 077; printf '%s' "$token" > /run/thinos/agent-token )
+    chown thinos:thinos /run/thinos/agent-token
+}

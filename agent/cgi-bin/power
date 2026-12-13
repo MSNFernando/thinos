@@ -1,0 +1,10 @@
+#!/bin/sh
+# Shut down or restart (?action=poweroff|reboot). Answers first, then acts a moment later.
+. /usr/lib/thinos/agent-common.sh
+case "$(param action)" in
+    poweroff|reboot) action=$(param action) ;;
+    *) reply "400 Bad Request" '{"error":"action must be poweroff or reboot"}' ;;
+esac
+logger -t thinos-agent "$action requested from the shell"
+( sleep 1; "$action" ) >/dev/null 2>&1 &
+reply "202 Accepted" "{\"action\":$(json_str "$action")}"

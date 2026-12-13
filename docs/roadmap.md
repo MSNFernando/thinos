@@ -43,6 +43,13 @@ Connect, VPN, network, settings, the clock and power) runs from the OpenRC servi
 BMCs, firmware framebuffers) get Mesa's software renderer straight away; others keep their driver. The dock's
 buttons don't open anything yet, and the clock shows UTC until the time zone setting exists.
 
+0.2.1 (2026-12-14): the dock works. Input (mouse, touchpad, keyboard) comes from eglfs's own libinput handling;
+0.2.0 took no clicks on a Lenovo T450s. The dock opens panels: Network (addresses, gateway, DNS), About this device
+(Settings), Power (Shut down, Restart), and a note on Connect and VPN. The panels get their facts from
+`thinos-agent`, a small root service on 127.0.0.1:8173 (busybox httpd and shell CGI scripts, `agent/`) that
+answers only callers holding its token in `/run/thinos/agent-token`. A splash (`build/splash/`) shows from the
+initramfs until the shell starts; Shift at power-on shows GRUB's menu, which also offers the other slot.
+
 ## M3: Connect
 
 - **Remote desktops:** RDP (FreeRDP) and SPICE, full screen, with USB redirection, sound and several monitors to
@@ -50,6 +57,10 @@ buttons don't open anything yet, and the clock shows UTC until the time zone set
 - **Connection list:** saved hosts, or a desktop service speaking thinOS's broker API (vBase Workspaces when it
   exists).
 - **WireGuard:** a tunnel set up in Settings (or from the broker) before connecting.
+- **Tailscale** (owner, 2026-12-14), in 0.2.2: Alpine's `tailscale` with its state on `thinos-data`, the VPN panel
+  shows the status, tailnet name and address, and the peers; signing in shows the login link and a QR code to
+  approve from a phone. Reaches vBase VMs through the subnet routers vBase already runs. Later: a pre-authorised
+  key so many devices enrol at once.
 - Connect starts straight into the connection screen; signing out returns there.
 
 ## M4: updates
@@ -58,7 +69,9 @@ buttons don't open anything yet, and the clock shows UTC until the time zone set
   spare slot, and tells GRUB to try it once. The new system marks itself good once it's up; if it doesn't come up,
   GRUB falls back to the old slot at the next start.
 - Signing keys live in 1Password, never in the repository.
-- Update channel (stable, beta) and where it's hosted: to decide.
+- **Where updates come from** (owner, 2026-12-14): GitHub releases for now, as vBase does; later through vBase or
+  a dedicated fleet-control service (staged rollouts, pinning a version). Channels stable and beta. Planned as
+  0.2.3, after Tailscale.
 
 ## M5: real hardware and releases
 

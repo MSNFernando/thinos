@@ -23,7 +23,7 @@ DATA_MIB=256
 
 # thinOS Connect's base (M1) and its shell (M2): Qt Quick with Wayland Compositor on the GPU (eglfs over KMS, Mesa's
 # drivers, llvmpipe where there's no GPU), libinput for keyboard and mouse; the remote desktop client comes in M3
-PACKAGES="alpine-base linux-lts linux-firmware-none eudev busybox-openrc openrc kmod e2fsprogs dosfstools tzdata ca-certificates
+PACKAGES="alpine-base linux-lts linux-firmware-none eudev busybox-openrc busybox-extras openrc kmod e2fsprogs dosfstools tzdata ca-certificates
  qt6-qtdeclarative qt6-qtwayland qt6-qtsvg qt6-qtimageformats mesa-dri-gallium mesa-egl mesa-gbm libinput font-dejavu"
 
 log() { echo "==> $*"; }
@@ -82,6 +82,12 @@ mkdir -p "$ROOT/usr/share/thinos/wallpapers"
 cp -r "$HERE/../shell" "$ROOT/usr/share/thinos/shell"
 cp "$HERE/../wallpapers/1920x1080/ember-light.webp" "$ROOT/usr/share/thinos/wallpapers/"
 install -m 0755 "$HERE/thinos-shell" "$ROOT/etc/init.d/thinos-shell"
+# The agent: what the shell asks the system for (agent/; served on 127.0.0.1 only). Only cgi-bin is under httpd's
+# home, so nothing else there can be fetched
+mkdir -p "$ROOT/usr/share/thinos/agent/cgi-bin" "$ROOT/usr/lib/thinos"
+install -m 0755 "$HERE/../agent/cgi-bin/"* "$ROOT/usr/share/thinos/agent/cgi-bin/"
+install -m 0644 "$HERE/../agent/common.sh" "$ROOT/usr/lib/thinos/agent-common.sh"
+install -m 0755 "$HERE/thinos-agent" "$ROOT/etc/init.d/thinos-agent"
 
 # Debug builds only: a root shell on the serial port, for poking at a test VM (never in a release)
 if [ "${THINOS_DEBUG:-}" = 1 ]; then echo 'ttyS0::respawn:/bin/sh -l' >> "$ROOT/etc/inittab"; fi
@@ -92,6 +98,7 @@ install -m 0755 "$HERE/thinos-up" "$ROOT/etc/init.d/thinos-up"
 for s in devfs dmesg udev udev-trigger udev-settle; do chroot "$ROOT" rc-update -q add "$s" sysinit; done
 for s in modules sysctl hostname bootmisc syslog networking; do chroot "$ROOT" rc-update -q add "$s" boot; done
 chroot "$ROOT" rc-update -q add thinos-up default
+chroot "$ROOT" rc-update -q add thinos-agent default
 chroot "$ROOT" rc-update -q add thinos-shell default
 for s in mount-ro killprocs savecache; do chroot "$ROOT" rc-update -q add "$s" shutdown; done
 
@@ -100,6 +107,9 @@ mkdir -p "$WORK/mkinitfs/features.d"
 cp -r /etc/mkinitfs/features.d/. "$WORK/mkinitfs/features.d/"
 echo 'features="base ata nvme scsi usb virtio ext4 squashfs mmc kms"' > "$WORK/mkinitfs/mkinitfs.conf"
 echo 'kernel/fs/overlayfs/*' > "$WORK/mkinitfs/features.d/thinos.modules"
+# The boot splash goes into the initramfs (build/splash)
+install -D -m 0644 "$HERE/splash/splash.ppm" "$ROOT/usr/share/thinos/splash.ppm"
+echo '/usr/share/thinos/splash.ppm' > "$WORK/mkinitfs/features.d/thinos.files"
 mkinitfs -q -c "$WORK/mkinitfs/mkinitfs.conf" -P "$WORK/mkinitfs/features.d" -F "base ata nvme scsi usb virtio ext4 squashfs mmc kms thinos" \
     -b "$ROOT" -i "$HERE/initramfs-init" -o "$ROOT/boot/thinos-initramfs" "$KVER"
 
@@ -113,7 +123,7 @@ mksquashfs "$ROOT" "$SLOT" -comp ${THINOS_COMP:-lzo} -noappend -quiet -no-progre
 
 log "ESP"
 grub-mkimage -O x86_64-efi -p /EFI/thinos -o "$WORK/BOOTX64.EFI" \
-    part_gpt fat squash4 normal linux echo test regexp loadenv configfile search all_video efi_gop
+    part_gpt fat squash4 normal linux echo test regexp loadenv configfile search all_video efi_gop keystatus
 grub-editenv "$WORK/grubenv" create
 grub-editenv "$WORK/grubenv" set ORDER="A B" A_OK=1 A_TRY=0 B_OK=0 B_TRY=0
 ESP="$WORK/esp.img"

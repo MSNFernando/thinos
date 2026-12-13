@@ -1,12 +1,13 @@
 #!/sbin/openrc-run
 # thinOS's shell (shell/Shell.qml): the Wayland compositor and desktop, full screen on the GPU through Qt's eglfs,
-# as the unprivileged user "thinos". Restarted if it stops.
+# as the unprivileged user "thinos". Restarted if it stops. Input (mouse, touchpad, keyboard, touch): eglfs runs
+# libinput itself; loading Qt's libinput plugin as well (QT_QPA_GENERIC_PLUGINS) would deliver every event twice.
 
 description="thinOS shell"
 supervisor=supervise-daemon
 # supervise-daemon doesn't pass on what start_pre exports: the settings go on the command line
 command=/usr/bin/env
-command_args="XDG_RUNTIME_DIR=/run/thinos DBUS_SESSION_BUS_ADDRESS=disabled: QT_QPA_PLATFORM=eglfs QT_QPA_EGLFS_INTEGRATION=eglfs_kms QT_QPA_EGLFS_ALWAYS_SET_MODE=1 /usr/lib/qt6/bin/qmlscene /usr/share/thinos/shell/Shell.qml"
+command_args="XDG_RUNTIME_DIR=/run/thinos DBUS_SESSION_BUS_ADDRESS=disabled: QML_XHR_ALLOW_FILE_READ=1 QT_QPA_PLATFORM=eglfs QT_QPA_EGLFS_INTEGRATION=eglfs_kms QT_QPA_EGLFS_ALWAYS_SET_MODE=1 /usr/lib/qt6/bin/qmlscene /usr/share/thinos/shell/Shell.qml"
 command_user="thinos:thinos"
 output_log=/var/log/thinos-shell.log
 error_log=/var/log/thinos-shell.log
@@ -14,7 +15,7 @@ respawn_delay=3
 respawn_max=0
 
 depend() {
-    need udev
+    need udev thinos-agent
     after thinos-up
 }
 
