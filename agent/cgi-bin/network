@@ -1,0 +1,16 @@
+#!/bin/sh
+# The network: each interface (not lo) with its state, MAC, speed and IPv4 addresses; the gateway and DNS servers.
+. /usr/lib/thinos/agent-common.sh
+ifs=""
+for d in /sys/class/net/*; do
+    n=$(basename "$d"); [ "$n" = lo ] && continue
+    state=$(cat "$d/operstate" 2>/dev/null)
+    mac=$(cat "$d/address" 2>/dev/null)
+    speed=$(cat "$d/speed" 2>/dev/null); case "$speed" in ''|-*) speed=0 ;; esac
+    wifi=false; [ -d "$d/wireless" ] && wifi=true
+    addrs=$(ip -4 -o addr show dev "$n" 2>/dev/null | awk '{print $4}' | while read -r a; do printf '%s,' "$(json_str "$a")"; done | sed 's/,$//')
+    ifs="$ifs{\"name\":$(json_str "$n"),\"state\":$(json_str "$state"),\"mac\":$(json_str "$mac"),\"speedMbps\":$speed,\"wireless\":$wifi,\"ipv4\":[$addrs]},"
+done
+gw=$(ip -4 route show default 2>/dev/null | awk '{print $3; exit}')
+dns=$(sed -n 's/^nameserver[[:space:]]*//p' /etc/resolv.conf 2>/dev/null | while read -r a; do printf '%s,' "$(json_str "$a")"; done | sed 's/,$//')
+reply "200 OK" "{\"interfaces\":[${ifs%,}],\"gateway\":$(json_str "$gw"),\"dns\":[$dns]}"

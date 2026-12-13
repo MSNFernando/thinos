@@ -32,6 +32,21 @@ modprobe -qa squashfs overlay ext4 vfat 2>/dev/null
 for m in squashfs overlay ext4; do grep -qw "$m" /proc/filesystems || say "no $m support in the initramfs"; done
 
 debug "drivers loaded"
+
+# The boot splash: the thinOS wordmark, centred, from here until the shell draws. Nothing else writes to the screen:
+# the kernel is quiet, and /dev/console (OpenRC's output) is the serial port, the last console= given. Debug builds
+# keep the text. (Not on a VT of its own with -T: the shell then never showed over it.)
+splash() {
+    grep -qw thinos.debug /proc/cmdline && return 0
+    i=0
+    until [ -e /dev/fb0 ]; do i=$((i + 1)); [ "$i" -gt 10 ] && return 0; sleep 0.1; done
+    size=$(cat /sys/class/graphics/fb0/virtual_size 2>/dev/null) || return 0
+    w=${size%,*}; h=${size#*,}
+    printf 'IMG_LEFT=%d\nIMG_TOP=%d\n' $(((w - 480) / 2)) $(((h - 140) / 2)) > /run/splash.cfg
+    fbsplash -s /usr/share/thinos/splash.ppm -i /run/splash.cfg -c 2>/dev/null
+    return 0
+}
+splash
 slot=$(sed -n 's/.*thinos\.slot=\([ab]\).*/\1/p' /proc/cmdline)
 [ -n "$slot" ] || fail "no slot given (thinos.slot=)"
 

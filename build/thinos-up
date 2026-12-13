@@ -25,17 +25,6 @@ start() {
     for c in /dev/console /dev/ttyS0; do
         echo "thinOS is up: $PRETTY_NAME, slot $slot" > "$c" 2>/dev/null
     done
-    # The screen: a clean page saying what this is, until the shell (M2) takes it over
-    addr=$(ip -4 -o addr show scope global 2>/dev/null | awk '{print $4; exit}')
-    {
-        printf '\033c\n\n'
-        printf '    thinOS Connect\n'
-        printf '    ==============\n\n'
-        printf '    Version   %s\n' "$VERSION_ID"
-        printf '    System    slot %s (read-only)\n' "$slot"
-        printf '    Network   %s\n' "${addr:-not connected}"
-        printf '    Settings  %s\n\n' "$(mountpoint -q /data && echo 'kept on thinos-data' || echo 'not kept (thinos-data missing)')"
-        printf '    The desktop and the remote desktop client come next (M2, M3).\n'
-    } > /dev/tty1 2>/dev/null
+    # The screen is the splash until the shell draws (no text page on tty1 any more)
     return 0
 }

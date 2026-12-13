@@ -1,0 +1,17 @@
+#!/bin/sh
+# About this device: thinOS version and slot, the hardware, CPU, memory and graphics driver.
+. /usr/lib/thinos/agent-common.sh
+. /etc/os-release
+vendor=$(cat /sys/class/dmi/id/sys_vendor 2>/dev/null)
+# Lenovo keeps the familiar name (ThinkPad T450s) in product_version, others in product_name
+model=$(cat /sys/class/dmi/id/product_version 2>/dev/null)
+case "$model" in ''|*[Nn]one*|*"To be filled"*|*System\ Version*) model=$(cat /sys/class/dmi/id/product_name 2>/dev/null) ;; esac
+cpu=$(sed -n 's/^model name[[:space:]]*: //p' /proc/cpuinfo | head -1)
+cores=$(grep -c '^processor' /proc/cpuinfo)
+mem=$(awk '/^MemTotal:/ {printf "%d", $2 / 1024}' /proc/meminfo)
+gpu=$(for d in /sys/class/drm/card[0-9]*/device/driver; do basename "$(readlink "$d")"; done 2>/dev/null | sort -u | tr '\n' ' ' | sed 's/ $//')
+up=$(cut -d. -f1 /proc/uptime)
+data=false; mountpoint -q /data && data=true
+reply "200 OK" "{\"version\":$(json_str "$VERSION_ID"),\"name\":$(json_str "$PRETTY_NAME"),\"slot\":$(json_str "$(cat /etc/thinos-slot 2>/dev/null)"),\
+\"vendor\":$(json_str "$vendor"),\"model\":$(json_str "$model"),\"cpu\":$(json_str "$cpu"),\"cores\":${cores:-0},\
+\"memoryMib\":${mem:-0},\"graphics\":$(json_str "$gpu"),\"uptimeSeconds\":${up:-0},\"settingsKept\":$data}"
