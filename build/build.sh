@@ -21,8 +21,10 @@ ESP_MIB=64
 SLOT_MIB=1024
 DATA_MIB=256
 
-# What thinOS Connect's base needs in M1; the shell and apps come in M2 and M3
-PACKAGES="alpine-base linux-lts linux-firmware-none eudev busybox-openrc openrc kmod e2fsprogs dosfstools tzdata ca-certificates"
+# thinOS Connect's base (M1) and its shell (M2): Qt Quick with Wayland Compositor on the GPU (eglfs over KMS, Mesa's
+# drivers, llvmpipe where there's no GPU), libinput for keyboard and mouse; the remote desktop client comes in M3
+PACKAGES="alpine-base linux-lts linux-firmware-none eudev busybox-openrc openrc kmod e2fsprogs dosfstools tzdata ca-certificates
+ qt6-qtdeclarative qt6-qtwayland qt6-qtsvg qt6-qtimageformats mesa-dri-gallium mesa-egl mesa-gbm libinput font-dejavu"
 
 log() { echo "==> $*"; }
 
@@ -72,12 +74,25 @@ mkdir -p "$ROOT/data" "$ROOT/boot/efi"
 mkdir -p "$ROOT/etc/udev/rules.d"
 ln -sf /dev/null "$ROOT/etc/udev/rules.d/80-net-name-slot.rules"
 
+# The shell, as its own unprivileged user with the GPU and input devices
+chroot "$ROOT" adduser -D -H -h /run/thinos -s /sbin/nologin -g "thinOS shell" thinos
+chroot "$ROOT" addgroup thinos video
+chroot "$ROOT" addgroup thinos input
+mkdir -p "$ROOT/usr/share/thinos/wallpapers"
+cp -r "$HERE/../shell" "$ROOT/usr/share/thinos/shell"
+cp "$HERE/../wallpapers/1920x1080/ember-light.webp" "$ROOT/usr/share/thinos/wallpapers/"
+install -m 0755 "$HERE/thinos-shell" "$ROOT/etc/init.d/thinos-shell"
+
+# Debug builds only: a root shell on the serial port, for poking at a test VM (never in a release)
+if [ "${THINOS_DEBUG:-}" = 1 ]; then echo 'ttyS0::respawn:/bin/sh -l' >> "$ROOT/etc/inittab"; fi
+
 # Once the system is up, tell GRUB this slot is good (it would fall back at the next start otherwise)
 install -m 0755 "$HERE/thinos-up" "$ROOT/etc/init.d/thinos-up"
 
 for s in devfs dmesg udev udev-trigger udev-settle; do chroot "$ROOT" rc-update -q add "$s" sysinit; done
 for s in modules sysctl hostname bootmisc syslog networking; do chroot "$ROOT" rc-update -q add "$s" boot; done
 chroot "$ROOT" rc-update -q add thinos-up default
+chroot "$ROOT" rc-update -q add thinos-shell default
 for s in mount-ro killprocs savecache; do chroot "$ROOT" rc-update -q add "$s" shutdown; done
 
 log "initramfs"
@@ -93,7 +108,7 @@ rm -rf "$ROOT/var/cache/apk"/* "$ROOT/etc/apk/cache"
 mkdir -p "$OUT"
 SLOT="$OUT/thinos-$VERSION-slot.sqfs"
 # xz: GRUB reads the kernel straight from the slot, and its SquashFS reader knows gzip, lzo and xz
-mksquashfs "$ROOT" "$SLOT" -comp xz -noappend -quiet -no-progress
+mksquashfs "$ROOT" "$SLOT" -comp ${THINOS_COMP:-lzo} -noappend -quiet -no-progress
 [ "$(stat -c %s "$SLOT")" -lt $((SLOT_MIB * 1024 * 1024)) ] || { echo "the system is bigger than a slot" >&2; exit 1; }
 
 log "ESP"
@@ -105,7 +120,9 @@ ESP="$WORK/esp.img"
 mkfs.vfat -C -n ESP "$ESP" $((ESP_MIB * 1024)) >/dev/null
 mmd -i "$ESP" ::/EFI ::/EFI/BOOT ::/EFI/thinos
 mcopy -i "$ESP" "$WORK/BOOTX64.EFI" ::/EFI/BOOT/BOOTX64.EFI
-mcopy -i "$ESP" "$HERE/grub.cfg" "$WORK/grubenv" ::/EFI/thinos/
+# THINOS_DEBUG=1: thinos.debug on the kernel's command line (the initramfs's timings, the shell's log on serial)
+if [ "${THINOS_DEBUG:-}" = 1 ]; then sed 's/ quiet / quiet thinos.debug /' "$HERE/grub.cfg" > "$WORK/grub.cfg"; else cp "$HERE/grub.cfg" "$WORK/grub.cfg"; fi
+mcopy -i "$ESP" "$WORK/grub.cfg" "$WORK/grubenv" ::/EFI/thinos/
 
 log "thinos-data"
 DATA="$WORK/data.img"
