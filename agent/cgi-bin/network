@@ -3,7 +3,7 @@
 . /usr/lib/thinos/agent-common.sh
 ifs=""
 for d in /sys/class/net/*; do
-    n=$(basename "$d"); [ "$n" = lo ] && continue
+    n=$(basename "$d"); case "$n" in lo|tailscale*) continue ;; esac   # Tailscale has its own panel (VPN)
     state=$(cat "$d/operstate" 2>/dev/null)
     mac=$(cat "$d/address" 2>/dev/null)
     speed=$(cat "$d/speed" 2>/dev/null); case "$speed" in ''|-*) speed=0 ;; esac

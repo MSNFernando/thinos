@@ -1,0 +1,58 @@
+#!/bin/sh
+# Tailscale, for the VPN panel: ?action=status (the default), up (connect, or start signing in), down, logout.
+# Signing in: `tailscale up` runs in the background until the login is approved in a browser; meanwhile the status
+# carries the login link, and a QR code of it (an SVG in /run/thinos, the shell's runtime folder) to approve from
+# a phone. Routes from subnet routers are accepted (how vBase VPCs are reached); thinOS keeps its own DNS and
+# firewall (Tailscale's DNS and netfilter rules are off).
+. /usr/lib/thinos/agent-common.sh
+
+# This device's name on the tailnet: thinos-<the end of its first wired MAC address>
+host="thinos-$(cat /sys/class/net/e*/address 2>/dev/null | head -1 | tr -d ':' | tail -c 7)"
+FLAGS="--reset --accept-routes --accept-dns=false --netfilter-mode=off --hostname=${host%-}"
+
+status() {
+    s=$(tailscale status --json 2>/dev/null) && [ -n "$s" ] \
+        || reply "200 OK" '{"state":"NotRunning"}'
+    url=$(printf '%s' "$s" | jq -r '.AuthURL // ""')
+    qr=""
+    if [ -n "$url" ]; then
+        qr="/run/thinos/tailscale-login-$(printf '%s' "$url" | sha256sum | cut -c1-12).svg"
+        if [ ! -s "$qr" ]; then
+            rm -f /run/thinos/tailscale-login-*.svg
+            qrencode -t SVG -m 2 -o "$qr" "$url" && chown thinos:thinos "$qr" && chmod 0600 "$qr" || qr=""
+        fi
+    else
+        rm -f /run/thinos/tailscale-login-*.svg
+    fi
+    reply "200 OK" "$(printf '%s' "$s" | jq -c --arg qr "$qr" '{
+        state: .BackendState,
+        authUrl: (.AuthURL // ""),
+        qr: $qr,
+        tailnet: (.CurrentTailnet.Name // ""),
+        name: ((.Self.DNSName // "") | rtrimstr(".")),
+        ips: (.Self.TailscaleIPs // []),
+        peers: ([(.Peer // {})[] | {
+            name: (.HostName // ""),
+            ip: ((.TailscaleIPs // [])[0] // ""),
+            online: (.Online // false),
+            routes: (.PrimaryRoutes // [])
+        }] | sort_by((.online | not), .name))
+    }')"
+}
+
+case "$(param action)" in
+    ''|status) status ;;
+    up)
+        # Detached: it returns at once when already signed in, or waits for the login to be approved
+        setsid tailscale up $FLAGS </dev/null >/dev/null 2>&1 &
+        sleep 1
+        status ;;
+    down)
+        tailscale down >/dev/null 2>&1 || reply "500 Internal Server Error" '{"error":"Tailscale didn'"'"'t disconnect"}'
+        status ;;
+    logout)
+        tailscale logout >/dev/null 2>&1 || reply "500 Internal Server Error" '{"error":"Tailscale didn'"'"'t sign out"}'
+        logger -t thinos-agent "signed out of Tailscale from the shell"
+        status ;;
+    *) reply "400 Bad Request" '{"error":"action must be status, up, down or logout"}' ;;
+esac
