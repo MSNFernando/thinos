@@ -67,13 +67,31 @@ initramfs until the shell starts; Shift at power-on shows GRUB's menu, which als
 
 ## M4: updates
 
-- An update is a signed slot image (SquashFS plus a signature). The updater checks the signature, writes it to the
-  spare slot, and tells GRUB to try it once. The new system marks itself good once it's up; if it doesn't come up,
-  GRUB falls back to the old slot at the next start.
-- Signing keys live in 1Password, never in the repository.
+Done in 0.2.3 (2026-12-14):
+
 - **Where updates come from** (owner, 2026-12-14): GitHub releases for now, as vBase does; later through vBase or
-  a dedicated fleet-control service (staged rollouts, pinning a version). Channels stable and beta. Planned as
-  0.2.3, after Tailscale.
+  a dedicated fleet-control service (staged rollouts, pinning a version).
+- **The update list** for each channel (stable, beta) is `thinos/<channel>.json` in MSNFernando/vbase-releases,
+  beside vBase Imager's list, with a minisign signature (`.minisig`). It names the version and the release's
+  `thinos-<version>-slot.sqfs` with its size and SHA-256. `release/update-list.sh` writes and signs it.
+- **The signing key** is minisign's; the public half is built in (`build/update.pub`), the secret half is never in
+  this repository (kept by the owner; 1Password).
+- **On the device** (`build/thinos-update`, run by the agent and by crond every 6 hours with a random wait, and 90 s
+  after start-up): the list's signature is checked, a newer version is streamed into the spare slot, read back and
+  checked against the SHA-256, and GRUB is told to try that slot first, once. Settings shows "Restart to update"
+  (and the dock's Settings button a dot). The new system marks itself good once it's up. If it doesn't come up,
+  GRUB starts the old slot, which notes the failure (Settings says so) and doesn't fetch that version again by
+  itself. If the new slot's kernel won't even load, GRUB's `fallback` starts the other entry (sticks made with
+  0.2.3 and later: updates don't rewrite the ESP).
+- Settings: the channel (stable or beta), Check now, Download, Restart to update.
+
+## Web browser (Connect, after the updater)
+
+- **A general browser** (owner, 2026-12-14), so a quick search doesn't need a remote desktop: Chromium as a Wayland
+  app in the shell, with managed policy built into the system: `ForceEphemeralProfiles`, no browser sign-in, no
+  saved passwords or autofill, and its home in memory, wiped when it closes.
+- **Switched on or off in settings** (owner): off removes it from the dock; later set from fleet control.
+- Planned as 0.2.4. The fuller edition with synced profiles is the Desktop edition, later.
 
 ## M5: real hardware and releases
 

@@ -1,0 +1,28 @@
+#!/bin/sh
+# Updates, for Settings: ?action=status (the default), check, install, channel&channel=stable|beta.
+# check and install run in the background (thinos-update); the shell polls status while they run.
+. /usr/lib/thinos/agent-common.sh
+
+status() { reply "200 OK" "$(/usr/sbin/thinos-update status)"; }
+
+case "$(param action)" in
+    ''|status) status ;;
+    check|install)
+        setsid /usr/sbin/thinos-update "$(param action)" </dev/null >/dev/null 2>&1 &
+        sleep 1
+        status ;;
+    channel)
+        [ "$(cat /usr/share/thinos/update-channel 2>/dev/null)" = dev ] \
+            && reply "409 Conflict" '{"error":"A dev build only follows the dev channel"}'
+        case "$(param channel)" in
+            stable|beta) c=$(param channel) ;;
+            *) reply "400 Bad Request" '{"error":"channel must be stable or beta"}' ;;
+        esac
+        mkdir -p /data/thinos
+        { grep -v '^channel=' /data/thinos/update.conf 2>/dev/null; echo "channel=$c"; } > /data/thinos/update.conf.new \
+            && mv /data/thinos/update.conf.new /data/thinos/update.conf \
+            || reply "500 Internal Server Error" '{"error":"Couldn'"'"'t save the setting"}'
+        logger -t thinos-agent "update channel set to $c"
+        status ;;
+    *) reply "400 Bad Request" '{"error":"action must be status, check, install or channel"}' ;;
+esac

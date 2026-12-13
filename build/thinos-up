@@ -14,8 +14,23 @@ start() {
     ebegin "Marking slot $slot good"
     esp=/dev/disk/by-partlabel/ESP
     if mount -t vfat -o rw,noatime "$esp" /boot/efi 2>/dev/null; then
-        grub-editenv /boot/efi/EFI/thinos/grubenv set "$var=0"
+        env=/boot/efi/EFI/thinos/grubenv
+        grub-editenv "$env" set "$var=0"
         rc=$?
+        # An update was staged in the other slot (first in ORDER) but this slot started: GRUB tried the update and
+        # it didn't come up. Put this slot first again, stop offering the other, and remember which version failed.
+        me=$(echo "$slot" | tr ab AB)
+        first=$(grub-editenv "$env" list | sed -n 's/^ORDER=//p' | cut -c1)
+        if [ -n "$first" ] && [ "$first" != "$me" ] && [ -s /data/thinos/update-staged ]; then
+            grub-editenv "$env" set "ORDER=$me $first" "${first}_OK=0"
+            mv /data/thinos/update-staged /data/thinos/update-failed
+            logger -t thinos-up "the update in slot $first didn't start; back on slot $slot"
+        fi
+        # Started from the update that was staged: it's done
+        if [ -s /data/thinos/update-staged ]; then
+            . /etc/os-release
+            [ "$(cat /data/thinos/update-staged)" = "$VERSION_ID" ] && rm -f /data/thinos/update-staged /data/thinos/update-failed
+        fi
         umount /boot/efi
     else
         rc=1
@@ -26,5 +41,7 @@ start() {
         echo "thinOS is up: $PRETTY_NAME, slot $slot" > "$c" 2>/dev/null
     done
     # The screen is the splash until the shell draws (no text page on tty1 any more)
+    # The first update check, a little after start-up (then every 6 hours, from crond)
+    ( sleep 90; THINOS_UPDATE_NOW=1 /usr/sbin/thinos-update auto ) </dev/null >/dev/null 2>&1 &
     return 0
 }

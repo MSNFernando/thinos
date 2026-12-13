@@ -1,0 +1,162 @@
+#!/bin/sh
+# thinOS updates (docs/roadmap.md, M4): thinos-update status|check|install|auto
+#
+# The update list for a channel (stable, beta; dev for dev builds) is a small JSON file beside vBase Imager's list, signed with the
+# thinOS update key (minisign; the public half is built in, /usr/share/thinos/update.pub):
+#   {"channel":"stable","version":"0.2.3","released":"2026-12-14","url":"…/thinos-0.2.3-slot.sqfs",
+#    "size":373288960,"sha256":"…","notes":"…"}
+# An update is the system on its own (the slot's SquashFS). It's streamed into the spare slot, read back and checked
+# against the list's SHA-256, then GRUB is told to try that slot first. The new system marks itself good once it's
+# up (thinos-up); if it doesn't come up, GRUB starts the old one at the next start and thinos-up notes the failure.
+#
+#   status   the state as JSON (for the agent)
+#   check    fetch and verify the list; say whether there's a newer version
+#   install  check, then download and stage a newer version (the device restarts into it when the user says)
+#   auto     what the schedule runs (crond, and once after start-up): install, quietly
+#
+# Settings (written by the agent) in /data/thinos/update.conf: channel=stable|beta, and feed=<URL> to use another
+# list (tests). Whatever the feed, the list must carry a good signature. Dev builds (built with the dev key) follow
+# the dev channel only.
+set -u
+PUB=/usr/share/thinos/update.pub
+CONF=/data/thinos/update.conf
+STATE=/run/thinos-update
+FEED_DEFAULT=https://raw.githubusercontent.com/MSNFernando/vbase-releases/main/thinos
+ESP=/dev/disk/by-partlabel/ESP
+GRUBENV=/boot/efi/EFI/thinos/grubenv
+
+mkdir -p "$STATE" /data/thinos 2>/dev/null
+. /etc/os-release
+current=$VERSION_ID
+slot=$(cat /etc/thinos-slot 2>/dev/null)
+case "$slot" in a) other=b ;; b) other=a ;; *) other="" ;; esac
+
+# Release builds: stable (the default) or beta, as set. Dev builds: always dev (their key signs nothing else).
+builtin=$(cat /usr/share/thinos/update-channel 2>/dev/null); : "${builtin:=stable}"
+if [ "$builtin" = dev ]; then
+    channel=dev
+else
+    channel=$(sed -n 's/^channel=\(stable\|beta\)$/\1/p' "$CONF" 2>/dev/null | tail -1); : "${channel:=$builtin}"
+fi
+feed=$(sed -n 's|^feed=\(https\{0,1\}://[A-Za-z0-9._~:/?&=%-]*\)$|\1|p' "$CONF" 2>/dev/null | tail -1); : "${feed:=$FEED_DEFAULT}"
+
+# The state the agent shows: written whole each time (a rename, so a reader never sees half of it)
+note() {  # state message [extra jq args producing fields]
+    st=$1; msg=$2; shift 2
+    jq -n --arg state "$st" --arg message "$msg" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$@" \
+        '{state: $state, message: $message, at: $at} + ($ARGS.named | del(.state, .message, .at))' \
+        > "$STATE/state.json.new" && mv "$STATE/state.json.new" "$STATE/state.json"
+}
+fail() { note failed "$1"; logger -t thinos-update "$1"; exit 1; }
+
+# 0 when version $1 is newer than $2: the numbers before any "-" first (0.2.4 > 0.2.3); when those match, the last
+# number after it (dev builds: 0.2.3-dev.2 > 0.2.3-dev.1)
+newer() {
+    awk -v a="$1" -v b="$2" 'function build(v) { if (index(v, "-") == 0) return 0; sub(/^[^-]*-/, "", v)
+            gsub(/[^0-9]+/, " ", v); k = split(v, p, " "); return k ? p[k] + 0 : 0 }
+        BEGIN { a1 = a; b1 = b; sub(/-.*/, "", a1); sub(/-.*/, "", b1); n = split(a1, x, "."); m = split(b1, y, ".")
+            for (i = 1; i <= (n > m ? n : m); i++) { if (x[i] + 0 > y[i] + 0) exit 0; if (x[i] + 0 < y[i] + 0) exit 1 }
+            exit (build(a) > build(b) ? 0 : 1) }'
+}
+
+env_get() { grub-editenv "$GRUBENV" list 2>/dev/null | sed -n "s/^$1=//p"; }
+with_esp() {  # run "$@" with the ESP mounted read-write
+    mount -t vfat -o rw,noatime "$ESP" /boot/efi 2>/dev/null || return 1
+    "$@"; rc=$?
+    umount /boot/efi
+    return $rc
+}
+upper() { echo "$1" | tr ab AB; }
+
+# The list for this channel, verified, in $STATE/list.json
+fetch_list() {
+    rm -f "$STATE/list.json" "$STATE/list.json.minisig"
+    curl -fsSL --max-time 60 --retry 2 -o "$STATE/list.json" "$feed/$channel.json" \
+        && curl -fsSL --max-time 60 --retry 2 -o "$STATE/list.json.minisig" "$feed/$channel.json.minisig" \
+        || fail "Couldn't reach the update list. Check the network, then try again."
+    minisign -Vq -p "$PUB" -m "$STATE/list.json" >/dev/null 2>&1 \
+        || fail "The update list's signature isn't valid, so it was ignored."
+    [ "$(jq -r .channel "$STATE/list.json")" = "$channel" ] || fail "The update list is for another channel."
+    latest=$(jq -r '.version // ""' "$STATE/list.json")
+    url=$(jq -r '.url // ""' "$STATE/list.json")
+    size=$(jq -r '.size // 0' "$STATE/list.json")
+    sha=$(jq -r '.sha256 // ""' "$STATE/list.json")
+    notes=$(jq -r '.notes // ""' "$STATE/list.json")
+    case "$sha" in *[!0-9a-f]*|'') fail "The update list is incomplete." ;; esac
+    [ ${#sha} -eq 64 ] && [ "$size" -gt 0 ] 2>/dev/null && [ -n "$latest" ] || fail "The update list is incomplete."
+}
+
+staged() { cat /data/thinos/update-staged 2>/dev/null; }  # the version waiting in the other slot, if any
+
+check() {
+    note checking "Checking for updates…"
+    fetch_list
+    if [ -n "$(staged)" ] && [ "$(staged)" = "$latest" ]; then
+        note ready "thinOS $latest is ready. Restart to update." --arg version "$latest" --arg notes "$notes"
+    elif newer "$latest" "$current" && [ "$latest" = "$(cat /data/thinos/update-failed 2>/dev/null)" ]; then
+        note available "thinOS $latest didn't start on this device last time. It won't be downloaded again by itself." \
+            --arg version "$latest" --arg notes "$notes"
+    elif newer "$latest" "$current"; then
+        note available "thinOS $latest is available." --arg version "$latest" --arg notes "$notes"
+    else
+        note uptodate "thinOS is up to date."
+    fi
+}
+
+install() {
+    check
+    newer "$latest" "$current" || return 0
+    [ "$(staged)" = "$latest" ] && return 0
+    # A version that didn't start here before: only when someone asks (Download), never on the schedule
+    [ "$mode" = auto ] && [ "$latest" = "$(cat /data/thinos/update-failed 2>/dev/null)" ] && return 0
+    [ -n "$other" ] || fail "This system doesn't know which slot it started from."
+    dev=$(readlink -f "/dev/disk/by-partlabel/thinos-$other")
+    [ -b "$dev" ] || fail "The spare system slot wasn't found."
+    [ "$size" -le "$(blockdev --getsize64 "$dev")" ] || fail "thinOS $latest is too big for this device's system slot."
+    O=$(upper "$other")
+
+    # The spare slot isn't a system while it's being written
+    with_esp grub-editenv "$GRUBENV" set "${O}_OK=0" || fail "Couldn't change the boot settings."
+    rm -f /data/thinos/update-staged
+    logger -t thinos-update "writing thinOS $latest to slot $other"
+    note downloading "Downloading thinOS $latest…" --arg version "$latest" --argjson progress 0
+    curl -fsSL --retry 3 --connect-timeout 30 "$url" | dd of="$dev" bs=1M 2>/dev/null &
+    dd_pid=$!
+    while kill -0 "$dd_pid" 2>/dev/null; do
+        written=$(sed -n 's/^wchar: //p' "/proc/$dd_pid/io" 2>/dev/null)
+        [ -n "$written" ] && note downloading "Downloading thinOS $latest…" --arg version "$latest" \
+            --argjson progress "$((written * 100 / size))"
+        sleep 2
+    done
+    wait "$dd_pid"
+    sync
+    note downloading "Checking thinOS $latest…" --arg version "$latest" --argjson progress 100
+    got=$(head -c "$size" "$dev" | sha256sum | cut -d' ' -f1)
+    [ "$got" = "$sha" ] || fail "The download of thinOS $latest was damaged. It will be tried again later."
+
+    # Try it once at the next start; thinos-up in the new system confirms it
+    with_esp grub-editenv "$GRUBENV" set "${O}_OK=1" "${O}_TRY=0" "ORDER=$O $(upper "$slot")" \
+        || fail "Couldn't change the boot settings."
+    echo "$latest" > /data/thinos/update-staged
+    logger -t thinos-update "thinOS $latest is in slot $other; it starts at the next restart"
+    note ready "thinOS $latest is ready. Restart to update." --arg version "$latest" --arg notes "$notes"
+}
+
+status() {
+    [ -s "$STATE/state.json" ] || note idle ""
+    failed=$(cat /data/thinos/update-failed 2>/dev/null)
+    jq -c --arg current "$current" --arg channel "$channel" --arg slot "$slot" --arg failed "$failed" \
+        '. + {current: $current, channel: $channel, slot: $slot, failedVersion: $failed}' "$STATE/state.json"
+}
+
+case "${1:-status}" in
+    status) status ;;
+    check|install|auto)
+        # On the schedule: a random wait of up to 30 minutes first, so a fleet doesn't fetch all at once
+        [ "$1" = auto ] && [ -z "${THINOS_UPDATE_NOW:-}" ] && sleep $(( $(od -An -N2 -tu2 /dev/urandom) % 1800 ))
+        exec 9> "$STATE/lock"
+        flock -n 9 || { [ "$1" = auto ] && exit 0; echo "an update is already running" >&2; exit 1; }
+        mode=$1
+        case "$1" in check) check ;; *) install ;; esac ;;
+    *) echo "usage: thinos-update status|check|install|auto" >&2; exit 2 ;;
+esac
