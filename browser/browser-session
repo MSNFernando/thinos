@@ -1,0 +1,48 @@
+#!/bin/sh
+# One browser session (browser/README.md), run as root by the agent: a fresh home in memory, Chromium as the user
+# "browser" on the shell's Wayland display, and the home deleted when Chromium exits. One session at a time.
+#   browser-session          start (in the foreground; the agent runs it in the background)
+#   browser-session new      another window in the open session
+#   browser-session stop     close the open session
+set -u
+HOME_DIR=/run/browser
+PIDFILE=/run/thinos-browser.pid
+
+stop() {
+    [ -s "$PIDFILE" ] || return 0
+    pid=$(cat "$PIDFILE")
+    # The session's own process group: Chromium and every process it started
+    kill -TERM -- "-$pid" 2>/dev/null
+    i=0; while kill -0 "$pid" 2>/dev/null && [ $i -lt 20 ]; do sleep 0.25; i=$((i + 1)); done
+    kill -KILL -- "-$pid" 2>/dev/null
+    return 0
+}
+
+chromium() {  # chromium ARGS...: Chromium as the user "browser", in the session's home and on the shell's display
+    su -s /bin/sh browser -c "cd $HOME_DIR && exec env -i HOME=$HOME_DIR XDG_RUNTIME_DIR=$HOME_DIR/run \
+        WAYLAND_DISPLAY=/run/thinos-display/wayland-0 XDG_SESSION_TYPE=wayland LANG=en_NZ.UTF-8 \
+        PATH=/usr/bin:/bin /usr/bin/chromium-browser --ozone-platform=wayland --no-first-run --no-default-browser-check \
+        --disable-features=MediaRouter --password-store=basic --user-data-dir=$HOME_DIR/profile $*" </dev/null >/dev/null 2>&1
+}
+
+if [ "${1:-}" = stop ]; then stop; exit 0; fi
+# Another window in the open session: Chromium passes it to the running browser and exits
+if [ "${1:-}" = new ]; then
+    [ -s "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null || exit 1
+    chromium --new-window
+    exit 0
+fi
+
+# Already open: nothing to do (the shell brings its window forward)
+if [ -s "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then exit 0; fi
+echo $$ > "$PIDFILE"
+
+cleanup() { rm -rf "$HOME_DIR"; rm -f "$PIDFILE"; }
+trap cleanup EXIT INT TERM
+
+rm -rf "$HOME_DIR"
+mkdir -m 0700 "$HOME_DIR" "$HOME_DIR/run" && chown -R browser:browser "$HOME_DIR" || exit 1
+logger -t thinos-browser "browser session started"
+# Not exec: the trap must run when Chromium exits
+chromium
+logger -t thinos-browser "browser session ended"

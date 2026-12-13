@@ -9,6 +9,9 @@ supervisor=supervise-daemon
 command=/usr/bin/env
 command_args="XDG_RUNTIME_DIR=/run/thinos DBUS_SESSION_BUS_ADDRESS=disabled: QML_XHR_ALLOW_FILE_READ=1 QT_QPA_PLATFORM=eglfs QT_QPA_EGLFS_INTEGRATION=eglfs_kms QT_QPA_EGLFS_ALWAYS_SET_MODE=1 /usr/lib/qt6/bin/qmlscene /usr/share/thinos/shell/Shell.qml"
 command_user="thinos:thinos"
+# The display socket is made group-writable (the group "wayland": the web browser) by this umask and the
+# set-group-ID folder it's in; everything else the shell makes stays in /run/thinos (mode 0700)
+umask=0007
 output_log=/var/log/thinos-shell.log
 error_log=/var/log/thinos-shell.log
 respawn_delay=3
@@ -40,6 +43,7 @@ start_pre() {
         esac
     done
     checkpath -d -m 0700 -o thinos:thinos /run/thinos
+    checkpath -d -m 2750 -o thinos:wayland /run/thinos-display
     checkpath -f -m 0640 -o thinos:thinos /var/log/thinos-shell.log
     # The status page on tty1 goes; the shell takes the screen
     printf '\033c' > /dev/tty1 2>/dev/null

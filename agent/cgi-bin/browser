@@ -1,0 +1,39 @@
+#!/bin/sh
+# The web browser (browser/README.md): ?action=status (the default), open, new (another window), close, enable,
+# disable.
+. /usr/lib/thinos/agent-common.sh
+CONF=/data/thinos/browser.conf
+PIDFILE=/run/thinos-browser.pid
+
+enabled() { [ "$(sed -n 's/^enabled=\([01]\)$/\1/p' "$CONF" 2>/dev/null | tail -1)" != 0 ]; }   # on unless set off
+running() { [ -s "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; }
+status() {
+    e=false; enabled && e=true
+    r=false; running && r=true
+    reply "200 OK" "{\"enabled\":$e,\"running\":$r}"
+}
+set_enabled() {
+    mkdir -p /data/thinos
+    { grep -v '^enabled=' "$CONF" 2>/dev/null; echo "enabled=$1"; } > "$CONF.new" && mv "$CONF.new" "$CONF" \
+        || reply "500 Internal Server Error" '{"error":"Couldn'"'"'t save the setting"}'
+}
+
+case "$(param action)" in
+    ''|status) status ;;
+    open)
+        enabled || reply "403 Forbidden" '{"error":"The web browser is switched off in Settings"}'
+        running || setsid /usr/lib/thinos/browser-session </dev/null >/dev/null 2>&1 &
+        sleep 1
+        status ;;
+    new)
+        running || reply "409 Conflict" '{"error":"The browser isn'"'"'t open"}'
+        setsid /usr/lib/thinos/browser-session new </dev/null >/dev/null 2>&1 &
+        status ;;
+    close) /usr/lib/thinos/browser-session stop; status ;;
+    enable) set_enabled 1; logger -t thinos-agent "web browser switched on"; status ;;
+    disable)
+        set_enabled 0; /usr/lib/thinos/browser-session stop
+        logger -t thinos-agent "web browser switched off"
+        status ;;
+    *) reply "400 Bad Request" '{"error":"action must be status, open, new, close, enable or disable"}' ;;
+esac

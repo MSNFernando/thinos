@@ -91,7 +91,24 @@ Done in 0.2.3 (2026-12-14):
   app in the shell, with managed policy built into the system: `ForceEphemeralProfiles`, no browser sign-in, no
   saved passwords or autofill, and its home in memory, wiped when it closes.
 - **Switched on or off in settings** (owner): off removes it from the dock; later set from fleet control.
+- **Several windows** (owner, 2026-12-14): the dock's Browser button shows a line when it's open and the number
+  of windows when there's more than one; clicking opens it, brings its one window forward, or lists the windows to
+  choose from (with **New window**). Dialogs that belong to a window (file pickers, sign-in pop-ups) open at their
+  own size, centred. Later: previews in the list, and the same for remote-desktop sessions (M3).
 - Planned as 0.2.4. The fuller edition with synced profiles is the Desktop edition, later.
+
+## Wi-Fi (Connect, 0.2.5)
+
+- **Wi-Fi** (owner, 2026-12-14): `iwd`, its saved networks on `thinos-data` (root only); firmware for the usual
+  thin-client and laptop chips (Intel `iwlwifi`, Realtek, MediaTek, Atheros). The Network panel lists networks
+  (signal, secured), connects with a password, forgets one, and switches Wi-Fi off. Enterprise Wi-Fi (802.1X) later,
+  from fleet control. Touch-only devices will need an on-screen keyboard.
+
+## Power (Connect, 0.2.6)
+
+- **Power management** (owner, 2026-12-14): dim after idle (backlight), screen off (DPMS, through a small native
+  helper in the shell), and on laptops sleep after a longer idle or when the lid closes; times in Settings ›
+  Power. A remote-desktop session or a playing video holds them off.
 
 ## M5: real hardware and releases
 
