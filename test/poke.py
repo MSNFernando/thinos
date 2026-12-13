@@ -14,7 +14,9 @@ q = subprocess.Popen(['qemu-system-x86_64', '-machine', 'q35,accel=kvm', '-cpu',
     '-drive', f'file={d}/test.img,format=raw,if=virtio,cache=unsafe', '-nic', 'user,model=virtio-net-pci', '-device', 'virtio-rng-pci',
     '-vga', os.environ.get('VGA', 'std'), '-display', 'none',
     '-serial', f'unix:{d}/serial.sock,server,nowait', '-monitor', f'unix:{d}/mon.sock,server,nowait'])
-time.sleep(1)
+for _ in range(40):  # QEMU makes its sockets as it starts: slower on a busy machine
+    if os.path.exists(f'{d}/serial.sock'): break
+    time.sleep(0.5)
 s = socket.socket(socket.AF_UNIX); s.connect(f'{d}/serial.sock'); s.settimeout(1)
 buf = b''
 def read(until, limit):

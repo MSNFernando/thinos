@@ -22,9 +22,11 @@ SLOT_MIB=1024
 DATA_MIB=256
 
 # thinOS Connect's base (M1) and its shell (M2): Qt Quick with Wayland Compositor on the GPU (eglfs over KMS, Mesa's
-# drivers, llvmpipe where there's no GPU), libinput for keyboard and mouse; the remote desktop client comes in M3
+# drivers, llvmpipe where there's no GPU), libinput for keyboard and mouse; Tailscale for the VPN panel (qrencode for
+# its sign-in QR code, jq to read its status); the remote desktop client comes in M3
 PACKAGES="alpine-base linux-lts linux-firmware-none eudev busybox-openrc busybox-extras openrc kmod e2fsprogs dosfstools tzdata ca-certificates
- qt6-qtdeclarative qt6-qtwayland qt6-qtsvg qt6-qtimageformats mesa-dri-gallium mesa-egl mesa-gbm libinput font-dejavu"
+ qt6-qtdeclarative qt6-qtwayland qt6-qtsvg qt6-qtimageformats mesa-dri-gallium mesa-egl mesa-gbm libinput font-dejavu
+ tailscale tailscale-openrc libqrencode-tools jq"
 
 log() { echo "==> $*"; }
 
@@ -70,6 +72,13 @@ cat > "$ROOT/etc/inittab" <<'EOF'
 ::shutdown:/sbin/openrc shutdown
 EOF
 mkdir -p "$ROOT/data" "$ROOT/boot/efi"
+# Tailscale keeps its sign-in on thinos-data (the system is read-only and starts afresh each boot); its tunnel needs tun
+cat >> "$ROOT/etc/conf.d/tailscale" <<'EOF'
+
+# thinOS: the sign-in is kept on thinos-data
+statedir="/data/tailscale"
+EOF
+echo tun >> "$ROOT/etc/modules"
 # Kernel names for network interfaces (eth0), as /etc/network/interfaces expects
 mkdir -p "$ROOT/etc/udev/rules.d"
 ln -sf /dev/null "$ROOT/etc/udev/rules.d/80-net-name-slot.rules"
@@ -99,6 +108,7 @@ for s in devfs dmesg udev udev-trigger udev-settle; do chroot "$ROOT" rc-update 
 for s in modules sysctl hostname bootmisc syslog networking; do chroot "$ROOT" rc-update -q add "$s" boot; done
 chroot "$ROOT" rc-update -q add thinos-up default
 chroot "$ROOT" rc-update -q add thinos-agent default
+chroot "$ROOT" rc-update -q add tailscale default
 chroot "$ROOT" rc-update -q add thinos-shell default
 for s in mount-ro killprocs savecache; do chroot "$ROOT" rc-update -q add "$s" shutdown; done
 

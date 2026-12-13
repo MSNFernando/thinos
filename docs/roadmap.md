@@ -57,10 +57,12 @@ initramfs until the shell starts; Shift at power-on shows GRUB's menu, which als
 - **Connection list:** saved hosts, or a desktop service speaking thinOS's broker API (vBase Workspaces when it
   exists).
 - **WireGuard:** a tunnel set up in Settings (or from the broker) before connecting.
-- **Tailscale** (owner, 2026-12-14), in 0.2.2: Alpine's `tailscale` with its state on `thinos-data`, the VPN panel
-  shows the status, tailnet name and address, and the peers; signing in shows the login link and a QR code to
-  approve from a phone. Reaches vBase VMs through the subnet routers vBase already runs. Later: a pre-authorised
-  key so many devices enrol at once.
+- **Tailscale** (owner, 2026-12-14), done in 0.2.2: Alpine's `tailscale`, its sign-in kept on `thinos-data`
+  (`/data/tailscale`), so a device signs in once. The VPN panel signs in (the login link and a QR code to approve
+  from a phone), then shows the tailnet, the device's name and address, and the other devices; Disconnect, Connect
+  and Sign out. Subnet routes are accepted (how vBase VPCs are reached); Tailscale's DNS and firewall rules are off.
+  The device's tailnet name is `thinos-` and the end of its MAC address. Later: a pre-authorised key so many
+  devices enrol at once, and MagicDNS names.
 - Connect starts straight into the connection screen; signing out returns there.
 
 ## M4: updates

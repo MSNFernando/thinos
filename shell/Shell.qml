@@ -1,6 +1,6 @@
 // thinOS's shell: the Wayland compositor and the desktop in one (docs/roadmap.md, M2). Run full screen on the
 // GPU (Qt's eglfs platform) by the thinos-shell service. App windows (xdg-shell) appear above the wallpaper;
-// the dock along the bottom opens panels for remote desktop, VPN, the network, settings and power. What the shell
+// the dock along the bottom opens panels for remote desktop, VPN (Tailscale), the network, settings and power. What the shell
 // can't do as an unprivileged user (device details, shutting down) it asks the thinOS agent for (agent/).
 import QtQuick
 import QtQuick.Window
@@ -92,6 +92,7 @@ Window {
     onPanelChanged: {
         if (panel === "network") refreshNetwork()
         if (panel === "settings") refreshAbout()
+        if (panel === "vpn") { vpnError = ""; refreshVpn() }
         if (panel === "power") { powerPanel.doing = ""; powerPanel.error = "" }
     }
 
@@ -110,6 +111,17 @@ Window {
     property var networkInfo: null
     property string networkError: ""
     function refreshNetwork() { agent("network", function(b, e) { networkInfo = b; networkError = e }) }
+
+    // Tailscale (the VPN panel): polled while the panel is open, so signing in and connecting show as they happen
+    property var vpnInfo: null
+    property string vpnError: ""
+    property bool vpnBusy: false
+    function refreshVpn() { agent("tailscale", function(b, e) { if (b) vpnInfo = b; vpnError = e }) }
+    function vpnAction(action) {
+        vpnBusy = true; vpnError = ""
+        agent("tailscale?action=" + action, function(b, e) { vpnBusy = false; if (b) vpnInfo = b; vpnError = e })
+    }
+    Timer { interval: 2500; repeat: true; running: screen.panel === "vpn"; onTriggered: screen.refreshVpn() }
 
     property var aboutInfo: null
     property string aboutError: ""
@@ -151,16 +163,109 @@ Window {
                 font.weight: Font.DemiBold
             }
 
-            // Remote desktop and VPN: the next release (M3)
+            // Remote desktop: the next release (M3)
             Text {
-                visible: screen.panel === "connect" || screen.panel === "vpn"
+                visible: screen.panel === "connect"
                 width: parent.width
                 wrapMode: Text.WordWrap
                 color: Qt.rgba(1, 1, 1, 0.8)
                 font.pixelSize: 14
-                text: screen.panel === "connect"
-                      ? "Connecting to a remote desktop (RDP and SPICE, full screen, with sound and USB) comes in the next thinOS release."
-                      : "Connecting through a VPN (WireGuard) before the remote desktop comes in the next thinOS release."
+                text: "Connecting to a remote desktop (RDP and SPICE, full screen, with sound and USB) comes in the next thinOS release."
+            }
+
+            // VPN (Tailscale)
+            Column {
+                id: vpnPanel
+                visible: screen.panel === "vpn"
+                width: parent.width
+                spacing: 10
+                property var v: screen.vpnInfo
+                property string state: v ? v.state : ""
+                property bool signingIn: state === "NeedsLogin" && !!v && v.authUrl !== ""
+                function note() {
+                    switch (state) {
+                    case "": return "Checking Tailscale…"
+                    case "NotRunning": return "Tailscale isn't running on this device. Restart the device, and if this stays, the device needs a newer thinOS."
+                    case "NoState": case "NeedsLogin":
+                        return signingIn ? "Scan the code with your phone, or open the link on another computer, and sign in to approve this device."
+                                         : "Sign in to Tailscale to reach your private network (and vBase desktops) from this device."
+                    case "NeedsMachineAuth": return "Signed in. An admin needs to approve this device in the Tailscale admin console."
+                    case "Starting": return "Connecting…"
+                    case "Stopped": return "Disconnected. This device stays signed in."
+                    default: return ""
+                    }
+                }
+                Text { visible: screen.vpnError !== ""; text: screen.vpnError; color: "#fca5a5"; font.pixelSize: 14; width: parent.width; wrapMode: Text.Wrap }
+                Text { visible: text !== ""; text: vpnPanel.note(); width: parent.width; color: Qt.rgba(1, 1, 1, 0.8); font.pixelSize: 14; wrapMode: Text.Wrap }
+
+                // Signing in: the login link as a QR code, and as text
+                Rectangle {
+                    visible: vpnPanel.signingIn && !!vpnPanel.v && vpnPanel.v.qr !== ""
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    width: 196; height: 196; radius: 10; color: "white"
+                    Image {
+                        anchors.centerIn: parent
+                        width: 180; height: 180
+                        sourceSize: Qt.size(360, 360)
+                        smooth: false
+                        source: vpnPanel.signingIn && vpnPanel.v.qr ? "file://" + vpnPanel.v.qr : ""
+                    }
+                }
+                TextEdit {
+                    visible: vpnPanel.signingIn
+                    width: parent.width
+                    text: vpnPanel.v && vpnPanel.v.authUrl ? vpnPanel.v.authUrl : ""
+                    readOnly: true; selectByMouse: true
+                    wrapMode: Text.WrapAnywhere
+                    color: "white"; font.pixelSize: 13; font.family: "DejaVu Sans Mono"
+                    horizontalAlignment: Text.AlignHCenter
+                }
+
+                // Connected
+                Field { visible: vpnPanel.state === "Running"; label: "Tailnet"; value: vpnPanel.v && vpnPanel.v.tailnet ? vpnPanel.v.tailnet : "" }
+                Field { visible: vpnPanel.state === "Running"; label: "This device"; value: vpnPanel.v ? vpnPanel.v.name : "" }
+                Field { visible: vpnPanel.state === "Running"; label: "Address"; value: vpnPanel.v && vpnPanel.v.ips.length ? vpnPanel.v.ips[0] : "" }
+                Text {
+                    visible: vpnPanel.state === "Running"
+                    text: vpnPanel.v && vpnPanel.v.peers.length ? "Devices" : "No other devices on this tailnet yet."
+                    color: Qt.rgba(1, 1, 1, 0.6); font.pixelSize: 14
+                }
+                Repeater {
+                    model: vpnPanel.state === "Running" && vpnPanel.v ? vpnPanel.v.peers.slice(0, 8) : []
+                    Row {
+                        width: vpnPanel.width
+                        spacing: 10
+                        Rectangle { width: 8; height: 8; radius: 4; anchors.verticalCenter: parent.verticalCenter; color: modelData.online ? "#4ade80" : Qt.rgba(1, 1, 1, 0.3) }
+                        Text { width: 180; text: modelData.name; color: "white"; font.pixelSize: 14; elide: Text.ElideRight }
+                        Text {
+                            width: parent.width - 198
+                            text: modelData.ip + (modelData.routes.length ? " · routes " + modelData.routes.join(", ") : "")
+                            color: Qt.rgba(1, 1, 1, 0.6); font.pixelSize: 13; elide: Text.ElideRight
+                        }
+                    }
+                }
+                Text {
+                    visible: vpnPanel.state === "Running" && !!vpnPanel.v && vpnPanel.v.peers.length > 8
+                    text: vpnPanel.v ? "and " + (vpnPanel.v.peers.length - 8) + " more" : ""
+                    color: Qt.rgba(1, 1, 1, 0.6); font.pixelSize: 13
+                }
+
+                Row {
+                    spacing: 10
+                    visible: !screen.vpnBusy && vpnPanel.state !== "" && vpnPanel.state !== "NotRunning" && vpnPanel.state !== "Starting"
+                    PanelButton {
+                        visible: (vpnPanel.state === "NeedsLogin" || vpnPanel.state === "NoState") && !vpnPanel.signingIn
+                        text: "Sign in"; onClicked: screen.vpnAction("up")
+                    }
+                    PanelButton { visible: vpnPanel.state === "Stopped"; text: "Connect"; onClicked: screen.vpnAction("up") }
+                    PanelButton { visible: vpnPanel.state === "Running"; text: "Disconnect"; onClicked: screen.vpnAction("down") }
+                    PanelButton {
+                        visible: vpnPanel.state === "Running" || vpnPanel.state === "Stopped" || vpnPanel.state === "NeedsMachineAuth" || vpnPanel.signingIn
+                        text: vpnPanel.signingIn ? "Cancel" : "Sign out"; danger: !vpnPanel.signingIn
+                        onClicked: screen.vpnAction("logout")
+                    }
+                }
+                Text { visible: screen.vpnBusy; text: "One moment…"; color: Qt.rgba(1, 1, 1, 0.8); font.pixelSize: 14 }
             }
 
             // Network
