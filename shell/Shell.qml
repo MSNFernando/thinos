@@ -6,6 +6,7 @@ import QtQuick
 import QtQuick.Window
 import QtWayland.Compositor
 import QtWayland.Compositor.XdgShell
+import ThinOS.Power
 
 Window {
     id: screen
@@ -66,6 +67,8 @@ Window {
         }
         // Apps draw their own title bars (the browser's has its close button); the shell draws none
         XdgDecorationManagerV1 { preferredMode: XdgToplevel.ClientSideDecoration }
+        // Apps can ask that the screen stay on (a video playing): power management waits while one does
+        IdleInhibitManagerV1 {}
     }
 
     ListModel { id: windows }
@@ -150,7 +153,7 @@ Window {
     function toggle(name) { panel = (panel === name) ? "" : name }
     onPanelChanged: {
         if (panel === "network") { refreshNetwork(); wifiChosen = ""; wifiError = ""; wifi("scan") }
-        if (panel === "settings") { refreshAbout(); refreshUpdate(); browser("") }
+        if (panel === "settings") { refreshAbout(); refreshUpdate(); browser(""); refreshPower() }
         if (panel === "vpn") { vpnError = ""; refreshVpn() }
         if (panel === "power") { powerPanel.doing = ""; powerPanel.error = "" }
     }
@@ -224,6 +227,39 @@ Window {
     }
     Timer { interval: 1500; running: screen.agentToken !== ""; onTriggered: screen.browser("") }
 
+    // ── power: dim, then the screen off, then (laptops) sleep, after so long without input (Settings › Power) ──
+    property var powerInfo: null
+    function refreshPower() { agent("display", function(b, e) { if (b) powerInfo = b }) }
+    function setPower(q) { agent("display?action=set&" + q, function(b, e) { if (b) powerInfo = b }) }
+    property bool dimmed: false
+    property bool screenOff: false
+    IdleMonitor {
+        id: idle
+        onIdleSecondsChanged: screen.checkIdle(idleSeconds)
+        onActivity: screen.wake()
+    }
+    ScreenPower { id: screenPower }
+    // An app asked that the screen stay on (a video playing)
+    function inhibited() {
+        for (var i = 0; i < windows.count; i++) {
+            var it = windowItems.itemAt(i)
+            if (it && it.surface && it.surface.inhibitsIdle) return true
+        }
+        return false
+    }
+    function checkIdle(s) {
+        if (!powerInfo || s === 0) return
+        if (inhibited()) { idle.reset(); return }
+        if (powerInfo.dim > 0 && s >= powerInfo.dim && !dimmed) { dimmed = true; agent("display?action=dim", function() {}) }
+        if (powerInfo.off > 0 && s >= powerInfo.off && !screenOff) { screenOff = true; screenPower.on = false }
+        if (powerInfo.sleep > 0 && s >= powerInfo.sleep) { idle.reset(); agent("power?action=suspend", function() {}) }
+    }
+    function wake() {
+        if (screenOff) { screenPower.on = true; screenOff = false }
+        if (dimmed) { dimmed = false; agent("display?action=restore", function() {}) }
+    }
+    Timer { interval: 2000; running: screen.agentToken !== "" && !screen.powerInfo; repeat: true; onTriggered: screen.refreshPower() }
+
     property var aboutInfo: null
     property string aboutError: ""
     function refreshAbout() { agent("info", function(b, e) { aboutInfo = b; aboutError = e }) }
@@ -241,7 +277,8 @@ Window {
         anchors.bottom: dock.top
         anchors.bottomMargin: 12
         width: Math.min(460, screen.width - 32)
-        height: content.implicitHeight + 40
+        // Taller than the room above the dock: it scrolls
+        height: Math.min(content.implicitHeight + 40, screen.height - dock.height - 52)
         radius: 18
         color: Qt.rgba(0.08, 0.08, 0.10, 0.88)
         border.color: Qt.rgba(1, 1, 1, 0.12)
@@ -249,12 +286,16 @@ Window {
         // Clicks inside stay inside
         MouseArea { anchors.fill: parent }
 
+        Flickable {
+            id: panelFlick
+            anchors.fill: parent
+            anchors.margins: 20
+            contentHeight: content.implicitHeight
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
         Column {
             id: content
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.top: parent.top
-            anchors.margins: 20
+            width: panelFlick.width
             spacing: 12
 
             Text {
@@ -523,6 +564,33 @@ Window {
                 Field { visible: !!parent.i; label: "Settings"; value: parent.i ? (parent.i.settingsKept ? "Kept on this device" : "Not kept (no data partition)") : "" }
                 Field { visible: !!parent.i; label: "Running for"; value: parent.i ? screen.duration(parent.i.uptimeSeconds) : "" }
 
+                // Power
+                Rectangle { width: parent.width; height: 1; color: Qt.rgba(1, 1, 1, 0.12) }
+                Text { text: "Power"; color: "white"; font.pixelSize: 15; font.weight: Font.DemiBold }
+                Repeater {
+                    model: [
+                        { key: "dim", label: "Dim after", choices: [[60, "1 min"], [300, "5 min"], [600, "10 min"], [0, "Never"]] },
+                        { key: "off", label: "Screen off after", choices: [[300, "5 min"], [600, "10 min"], [1800, "30 min"], [0, "Never"]] },
+                        { key: "sleep", label: "Sleep after", laptop: true, choices: [[900, "15 min"], [1800, "30 min"], [3600, "1 h"], [0, "Never"]] },
+                        { key: "lid", label: "Closing the lid", laptop: true, choices: [["sleep", "Sleep"], ["nothing", "Nothing"]] }
+                    ]
+                    Row {
+                        visible: !modelData.laptop || (!!screen.powerInfo && screen.powerInfo.laptop)
+                        spacing: 6
+                        property var row: modelData
+                        Text { text: modelData.label; width: 120; color: Qt.rgba(1, 1, 1, 0.6); font.pixelSize: 14; anchors.verticalCenter: parent.verticalCenter }
+                        Repeater {
+                            model: modelData.choices
+                            Rectangle {
+                                width: cLabel.implicitWidth + 18; height: 30; radius: 10
+                                color: screen.powerInfo && screen.powerInfo[parent.row.key] === modelData[0] ? Qt.rgba(1, 1, 1, 0.26) : Qt.rgba(1, 1, 1, 0.08)
+                                Text { id: cLabel; anchors.centerIn: parent; text: modelData[1]; color: "white"; font.pixelSize: 13 }
+                                TapHandler { onTapped: screen.setPower(parent.parent.row.key + "=" + modelData[0]) }
+                            }
+                        }
+                    }
+                }
+
                 // The web browser
                 Rectangle { width: parent.width; height: 1; color: Qt.rgba(1, 1, 1, 0.12) }
                 Row {
@@ -630,6 +698,17 @@ Window {
                 }
             }
         }
+        }
+    }
+
+    // Dimmed: a dark veil over everything (on laptops the backlight goes down too)
+    Rectangle {
+        anchors.fill: parent
+        z: 1000
+        color: "black"
+        opacity: screen.dimmed ? 0.55 : 0
+        visible: opacity > 0
+        Behavior on opacity { NumberAnimation { duration: 600 } }
     }
 
     // ── the dock ────────────────────────────────────────────────────────────

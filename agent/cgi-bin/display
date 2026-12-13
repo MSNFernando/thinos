@@ -1,0 +1,52 @@
+#!/bin/sh
+# The screen and power settings, for the shell's power management (Settings › Power):
+#   ?action=status (the default)   the settings, whether there's a backlight to dim, and whether it's a laptop
+#   ?action=dim / restore          a laptop panel's backlight to 30% of its level, and back
+#   ?action=set&dim=S&off=S&sleep=S&lid=sleep|nothing   save the settings (seconds; 0 = never)
+# Settings in /data/thinos/power.conf. The shell keeps the time: it dims, switches the screen off (ThinOS.Power) and
+# asks for sleep (power?action=suspend); the lid is handled by acpid (/usr/lib/thinos/lid).
+. /usr/lib/thinos/agent-common.sh
+CONF=/data/thinos/power.conf
+SAVED=/run/thinos-agent/brightness
+
+bl=$(ls -d /sys/class/backlight/* 2>/dev/null | head -1)
+laptop=false; ls -d /sys/class/power_supply/BAT* >/dev/null 2>&1 && laptop=true
+
+get() {  # get NAME DEFAULT
+    v=$(sed -n "s/^$1=\([a-z0-9]*\)$/\1/p" "$CONF" 2>/dev/null | tail -1)
+    echo "${v:-$2}"
+}
+status() {
+    # Sleep after idle is off by default everywhere until waking is proven on real laptops (it couldn't be in QEMU);
+    # closing a laptop's lid does sleep by default
+    sleep_default=0
+    b=false; [ -n "$bl" ] && b=true
+    reply "200 OK" "{\"dim\":$(get dim 300),\"off\":$(get off 600),\"sleep\":$(get sleep $sleep_default),\"lid\":$(json_str "$(get lid sleep)"),\"backlight\":$b,\"laptop\":$laptop}"
+}
+seconds() {  # a number of seconds from the query, or nothing
+    v=$(param "$1"); case "$v" in ''|*[!0-9]*) ;; *) [ "$v" -le 86400 ] && echo "$v" ;; esac
+}
+
+case "$(param action)" in
+    ''|status) status ;;
+    dim)
+        if [ -n "$bl" ]; then
+            cur=$(cat "$bl/brightness")
+            [ -s "$SAVED" ] || echo "$cur" > "$SAVED"
+            new=$((cur * 30 / 100)); [ "$new" -ge 1 ] || new=1
+            echo "$new" > "$bl/brightness"
+        fi
+        status ;;
+    restore)
+        [ -n "$bl" ] && [ -s "$SAVED" ] && cat "$SAVED" > "$bl/brightness"
+        rm -f "$SAVED"
+        status ;;
+    set)
+        mkdir -p /data/thinos
+        for k in dim off sleep; do v=$(seconds $k); [ -n "$v" ] && eval "$k=\$v" || eval "$k=\$(get $k '')"; done
+        lid=$(param lid); case "$lid" in sleep|nothing) ;; *) lid=$(get lid sleep) ;; esac
+        { echo "dim=$dim"; echo "off=$off"; [ -n "$sleep" ] && echo "sleep=$sleep"; echo "lid=$lid"; } > "$CONF.new" \
+            && mv "$CONF.new" "$CONF" || reply "500 Internal Server Error" '{"error":"Couldn'"'"'t save the settings"}'
+        status ;;
+    *) reply "400 Bad Request" '{"error":"action must be status, dim, restore or set"}' ;;
+esac

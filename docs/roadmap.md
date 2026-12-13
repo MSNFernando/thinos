@@ -117,9 +117,18 @@ Done in 0.2.5 (2026-12-14, owner's request):
 
 ## Power (Connect, 0.2.6)
 
-- **Power management** (owner, 2026-12-14): dim after idle (backlight), screen off (DPMS, through a small native
-  helper in the shell), and on laptops sleep after a longer idle or when the lid closes; times in Settings ›
-  Power. A remote-desktop session or a playing video holds them off.
+Done in 0.2.6 (2026-12-14, owner's request: "otherwise the screen will stay on indefinitely"):
+
+- **ThinOS.Power** (`shell/plugin`, C++, built in the build container): `IdleMonitor` (seconds since the last
+  keyboard, mouse or touch input, including input to app windows) and `ScreenPower` (DPMS through Qt's KMS backend:
+  monitors go to standby).
+- **Dim** after 5 minutes (a dark veil, and a laptop panel's backlight to 30%), **screen off** after 10, any input
+  wakes both. **Sleep** (suspend to RAM, or s2idle) after an idle time that's off by default, and when a laptop's
+  lid closes (busybox acpid, `LID/00000080`). Settings › Power sets the times and the lid.
+- An app that asks for the screen to stay on (Wayland idle-inhibit, e.g. a video) holds them off.
+- Tested in QEMU: dims, the display's DPMS goes Off, a key brings it back; the system suspends. Waking from sleep
+  couldn't be tested in QEMU (no wake source there), so idle sleep stays off by default until a real laptop (the
+  T450s) shows it wakes.
 
 ## M5: real hardware and releases
 

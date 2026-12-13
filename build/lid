@@ -1,0 +1,4 @@
+#!/bin/sh
+# The lid closed (acpid): sleep, unless Settings › Power says to do nothing
+grep -qx 'lid=nothing' /data/thinos/power.conf 2>/dev/null && exit 0
+exec /usr/lib/thinos/suspend
