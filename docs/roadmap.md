@@ -99,10 +99,21 @@ Done in 0.2.3 (2026-12-14):
 
 ## Wi-Fi (Connect, 0.2.5)
 
-- **Wi-Fi** (owner, 2026-12-14): `iwd`, its saved networks on `thinos-data` (root only); firmware for the usual
-  thin-client and laptop chips (Intel `iwlwifi`, Realtek, MediaTek, Atheros). The Network panel lists networks
-  (signal, secured), connects with a password, forgets one, and switches Wi-Fi off. Enterprise Wi-Fi (802.1X) later,
-  from fleet control. Touch-only devices will need an on-screen keyboard.
+Done in 0.2.5 (2026-12-14, owner's request):
+
+- **iwd**, which joins networks and runs DHCP itself; its saved networks on `thinos-data` (`/data/iwd`, root
+  only, given to iwd as `STATE_DIRECTORY`: through a symlink it saved networks but never loaded them). Adapters
+  the kernel makes are used as they are (`DefaultInterface`). DNS from Ethernet and Wi-Fi merge through
+  openresolv.
+- **Firmware** (`build/firmware-select.sh`, about 43 MB): Intel `iwlwifi` (the newest version per chip), Realtek,
+  MediaTek and Qualcomm Atheros laptop and USB chips, Broadcom PCIe.
+- **Network panel › Wi-Fi:** On/Off, nearby networks (saved, open or secured, signal), connect (a password for a
+  new secured network), Forget. A new network's password passes on iwctl's command line, so `/proc` is mounted
+  with `hidepid=invisible`: only root sees root's processes.
+- Tested in QEMU with `mac80211_hwsim` (a hostapd WPA2 access point on a second simulated radio): a wrong password
+  is refused and not saved; the right one connects and gets an address; the device rejoins after a restart.
+- Later: enterprise Wi-Fi (802.1X) from fleet control; an on-screen keyboard for touch-only devices; graphics
+  firmware (AMD thin clients such as the HP t640 fall back to software drawing without it) in M5.
 
 ## Power (Connect, 0.2.6)
 

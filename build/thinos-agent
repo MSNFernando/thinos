@@ -16,6 +16,9 @@ depend() {
 }
 
 start_pre() {
+    # Other users don't see root's processes, or their command lines (a Wi-Fi password passes on iwctl's):
+    # the shell and the browser see only their own
+    mount -o remount,hidepid=invisible /proc 2>/dev/null || mount -o remount,hidepid=2 /proc
     checkpath -d -m 0700 -o root:root /run/thinos-agent
     checkpath -d -m 0700 -o thinos:thinos /run/thinos
     token=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')

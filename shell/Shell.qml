@@ -17,7 +17,7 @@ Window {
     // ── the agent (127.0.0.1:8173; the token is readable only by this user) ──
     property string agentToken: ""
 
-    function agent(path, done) {
+    function agent(path, done, body) {
         if (!agentToken) { done(null, "The thinOS agent isn't ready yet"); return }
         var x = new XMLHttpRequest()
         x.onreadystatechange = function() {
@@ -27,8 +27,9 @@ Window {
             if (x.status >= 200 && x.status < 300) done(body, "")
             else done(null, body && body.error ? body.error : "The thinOS agent didn't answer (" + x.status + ")")
         }
-        x.open("GET", "http://127.0.0.1:8173/cgi-bin/" + path + (path.indexOf("?") < 0 ? "?" : "&") + "token=" + agentToken)
-        x.send()
+        x.open(body ? "POST" : "GET", "http://127.0.0.1:8173/cgi-bin/" + path + (path.indexOf("?") < 0 ? "?" : "&") + "token=" + agentToken)
+        if (body) { x.setRequestHeader("Content-Type", "application/json"); x.send(JSON.stringify(body)) }
+        else x.send()
     }
 
     property int tokenAttempts: 0
@@ -148,7 +149,7 @@ Window {
     property string panel: ""
     function toggle(name) { panel = (panel === name) ? "" : name }
     onPanelChanged: {
-        if (panel === "network") refreshNetwork()
+        if (panel === "network") { refreshNetwork(); wifiChosen = ""; wifiError = ""; wifi("scan") }
         if (panel === "settings") { refreshAbout(); refreshUpdate(); browser("") }
         if (panel === "vpn") { vpnError = ""; refreshVpn() }
         if (panel === "power") { powerPanel.doing = ""; powerPanel.error = "" }
@@ -168,6 +169,27 @@ Window {
 
     property var networkInfo: null
     property string networkError: ""
+
+    // Wi-Fi (iwd through the agent): polled while the Network panel is open
+    property var wifiInfo: null
+    property string wifiError: ""
+    property bool wifiBusy: false
+    property string wifiChosen: ""     // the secured network whose password is being typed
+    function wifi(action, body) {
+        wifiBusy = action !== "status"; wifiError = ""
+        agent("wifi?action=" + action, function(b, e) {
+            wifiBusy = false
+            if (b) wifiInfo = b
+            wifiError = e
+            if (action === "connect" && !e) { wifiChosen = ""; refreshNetwork() }
+        }, body)
+    }
+    function wifiTap(n) {
+        if (n.ssid === (wifiInfo ? wifiInfo.connected : "")) return
+        if (n.saved || n.security === "open") wifi("connect", { ssid: n.ssid })
+        else { wifiChosen = n.ssid; wifiError = "" }
+    }
+    Timer { interval: 5000; repeat: true; running: screen.panel === "network" && !screen.wifiBusy; onTriggered: screen.wifi("status") }
     function refreshNetwork() { agent("network", function(b, e) { networkInfo = b; networkError = e }) }
 
     // Tailscale (the VPN panel): polled while the panel is open, so signing in and connecting show as they happen
@@ -399,6 +421,90 @@ Window {
                 Field { visible: !!screen.networkInfo; label: "Gateway"; value: screen.networkInfo && screen.networkInfo.gateway ? screen.networkInfo.gateway : "None" }
                 Field { visible: !!screen.networkInfo; label: "DNS"; value: screen.networkInfo && screen.networkInfo.dns.length ? screen.networkInfo.dns.join(", ") : "None" }
                 PanelButton { text: "Refresh"; onClicked: screen.refreshNetwork() }
+
+                // Wi-Fi
+                Column {
+                    id: wifiBox
+                    visible: !!screen.wifiInfo && screen.wifiInfo.adapter
+                    width: parent.width
+                    spacing: 8
+                    property var w: screen.wifiInfo
+                    Rectangle { width: parent.width; height: 1; color: Qt.rgba(1, 1, 1, 0.12) }
+                    Row {
+                        spacing: 8
+                        Text { text: "Wi-Fi"; width: 120; color: "white"; font.pixelSize: 15; font.weight: Font.DemiBold; anchors.verticalCenter: parent.verticalCenter }
+                        Repeater {
+                            model: [{ on: true, label: "On" }, { on: false, label: "Off" }]
+                            Rectangle {
+                                width: wLabel.implicitWidth + 24; height: 30; radius: 10
+                                color: wifiBox.w && wifiBox.w.on === modelData.on ? Qt.rgba(1, 1, 1, 0.26) : Qt.rgba(1, 1, 1, 0.08)
+                                Text { id: wLabel; anchors.centerIn: parent; text: modelData.label; color: "white"; font.pixelSize: 13 }
+                                TapHandler { enabled: !screen.wifiBusy; onTapped: screen.wifi("power&on=" + (modelData.on ? 1 : 0)) }
+                            }
+                        }
+                    }
+                    Text { visible: screen.wifiError !== ""; text: screen.wifiError; color: "#fca5a5"; font.pixelSize: 14; width: parent.width; wrapMode: Text.Wrap }
+                    Text {
+                        visible: !!wifiBox.w && wifiBox.w.on
+                        width: parent.width; wrapMode: Text.Wrap; color: Qt.rgba(1, 1, 1, 0.8); font.pixelSize: 14
+                        text: screen.wifiBusy ? "One moment…"
+                              : (wifiBox.w && wifiBox.w.connected ? "Connected to " + wifiBox.w.connected
+                              : (wifiBox.w && wifiBox.w.state === "connecting" ? "Connecting…" : "Not connected. Choose a network."))
+                    }
+                    // Nearby networks, strongest first (iwd's order)
+                    Repeater {
+                        model: wifiBox.w && wifiBox.w.on ? wifiBox.w.networks.slice(0, 6) : []
+                        Column {
+                            width: wifiBox.width
+                            spacing: 6
+                            property bool current: !!wifiBox.w && modelData.ssid === wifiBox.w.connected
+                            Rectangle {
+                                width: parent.width; height: 38; radius: 10
+                                color: rowHover.hovered ? Qt.rgba(1, 1, 1, 0.16) : (parent.current ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0.04))
+                                Text {
+                                    anchors.verticalCenter: parent.verticalCenter; anchors.left: parent.left; anchors.leftMargin: 12
+                                    width: parent.width - 150
+                                    text: modelData.ssid; elide: Text.ElideRight; color: "white"; font.pixelSize: 14
+                                    font.weight: parent.parent.current ? Font.DemiBold : Font.Normal
+                                }
+                                Text {
+                                    anchors.verticalCenter: parent.verticalCenter; anchors.right: parent.right; anchors.rightMargin: 12
+                                    color: Qt.rgba(1, 1, 1, 0.65); font.pixelSize: 12
+                                    // saved, open or secured, and the signal: iwd's 0 to 4 stars as bars
+                                    text: (modelData.saved ? "Saved · " : "") + (modelData.security === "open" ? "Open · " : "Secured · ")
+                                          + ["▁", "▂", "▄", "▆", "█"].slice(0, Math.max(1, modelData.signal)).join("")
+                                }
+                                HoverHandler { id: rowHover }
+                                TapHandler { enabled: !screen.wifiBusy; onTapped: screen.wifiTap(modelData) }
+                            }
+                            // The password, for a new secured network
+                            Row {
+                                visible: screen.wifiChosen === modelData.ssid
+                                spacing: 8
+                                Rectangle {
+                                    width: wifiBox.width - 190; height: 36; radius: 10; color: Qt.rgba(1, 1, 1, 0.10)
+                                    border.color: pass.activeFocus ? "#60a5fa" : Qt.rgba(1, 1, 1, 0.2)
+                                    TextInput {
+                                        id: pass
+                                        anchors.fill: parent; anchors.margins: 10
+                                        echoMode: TextInput.Password; color: "white"; font.pixelSize: 14; clip: true
+                                        onVisibleChanged: if (visible) { text = ""; forceActiveFocus() }
+                                        onAccepted: if (text.length >= 8) screen.wifi("connect", { ssid: modelData.ssid, passphrase: text })
+                                        Text { visible: !pass.text; text: "Password"; color: Qt.rgba(1, 1, 1, 0.4); font.pixelSize: 14 }
+                                    }
+                                }
+                                PanelButton { text: "Connect"; onClicked: if (pass.text.length >= 8) screen.wifi("connect", { ssid: modelData.ssid, passphrase: pass.text }) }
+                                PanelButton { text: "Cancel"; onClicked: screen.wifiChosen = "" }
+                            }
+                            PanelButton {
+                                visible: parent.current
+                                text: "Forget this network"
+                                onClicked: screen.wifi("forget", { ssid: modelData.ssid })
+                            }
+                        }
+                    }
+                    PanelButton { visible: !!wifiBox.w && wifiBox.w.on; text: "Look for networks"; onClicked: screen.wifi("scan") }
+                }
             }
 
             // About this device (Settings)
