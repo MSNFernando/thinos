@@ -86,9 +86,10 @@ Window {
     }
 
     ListModel { id: windows }
-    // The room for windows: all of the screen but the dock's (nothing for the dock when it hides itself)
-    property rect windowArea: Qt.rect(dockSide === "left" ? dockRoom : 0, 0,
-                                      width - (dockVertical ? dockRoom : 0), height - (dockVertical ? 0 : dockRoom))
+    // The room for windows: all of the screen but the top bar's and the dock's (nothing for the dock when it hides
+    // itself)
+    property rect windowArea: Qt.rect(dockSide === "left" ? dockRoom : 0, barHeight,
+                                      width - (dockVertical ? dockRoom : 0), height - barHeight - (dockVertical ? 0 : dockRoom))
     // Counted again whenever a window opens, closes or names its app
     property int windowsChanged: 0
     // A remote desktop's windows are its client's (the agent names each session's client process: remote-session);
@@ -448,13 +449,21 @@ Window {
     Rectangle {
         id: panelBox
         visible: screen.panel !== ""
-        // Beside the dock: above it, or next to it on the left or right
-        x: screen.dockSide === "left" ? dock.width + 28 : screen.dockSide === "right" ? screen.width - dock.width - 28 - width
+        // The top bar's panels (VPN, network, power) hang below it at the right; the dock's beside the dock: above it,
+        // or next to it on the left or right
+        property bool fromBar: screen.panel === "vpn" || screen.panel === "network" || screen.panel === "power"
+        property real dockBelow: screen.dockSide === "bottom" && !screen.dockAutoHide ? dock.height + 24 : 0
+        x: fromBar ? screen.width - width - 8 - (screen.dockSide === "right" && !screen.dockAutoHide ? dock.width + 24 : 0)
+           : screen.dockSide === "left" ? dock.width + 28 : screen.dockSide === "right" ? screen.width - dock.width - 28 - width
            : (screen.width - width) / 2
-        y: screen.dockVertical ? (screen.height - height) / 2 : screen.height - dock.height - 28 - height
+        y: fromBar ? screen.barHeight + 6
+           : screen.dockVertical ? Math.max(screen.barHeight + 8, screen.barHeight + (screen.height - screen.barHeight - height) / 2)
+           : screen.height - dock.height - 28 - height
         width: Math.min(460, screen.width - (screen.dockVertical ? dock.width + 60 : 32))
         // Taller than the room it has: it scrolls
-        height: Math.min(content.implicitHeight + 40, screen.dockVertical ? screen.height - 32 : screen.height - dock.height - 52)
+        height: Math.min(content.implicitHeight + 40,
+                         fromBar ? screen.height - screen.barHeight - 20 - dockBelow
+                         : screen.dockVertical ? screen.height - screen.barHeight - 32 : screen.height - screen.barHeight - dock.height - 52)
         radius: 18
         color: Qt.rgba(0.08, 0.08, 0.10, 0.88)
         border.color: Qt.rgba(1, 1, 1, 0.12)
@@ -1116,14 +1125,63 @@ Window {
         Behavior on opacity { NumberAnimation { duration: 600 } }
     }
 
+    // ── the top bar: the front window's title at the left; the VPN, the network, power, and the date and time at
+    // the right (their panels hang below it) ──
+    property real barHeight: 30
+    function frontTitle(changed, z) {
+        for (var i = 0; i < windows.count; i++) {
+            var it = windowItems.itemAt(i)
+            if (it && it.z === z) return windows.get(i).title || ""
+        }
+        return ""
+    }
+    Rectangle {
+        id: topBar
+        width: screen.width; height: screen.barHeight
+        color: Qt.rgba(0.08, 0.08, 0.10, 0.78)
+        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Qt.rgba(1, 1, 1, 0.08) }
+        Text {
+            anchors.left: parent.left; anchors.leftMargin: 14; anchors.verticalCenter: parent.verticalCenter
+            width: parent.width - barRight.width - 40
+            elide: Text.ElideRight
+            color: "white"; font.pixelSize: 13; font.weight: Font.DemiBold
+            text: screen.frontTitle(screen.windowsChanged, screen.topZ) || "thinOS"
+        }
+        Row {
+            id: barRight
+            anchors.right: parent.right; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter
+            spacing: 4
+            Repeater {
+                model: [["vpn", "VPN"], ["network", "Network"], ["power", "Power"]]
+                Rectangle {
+                    width: 34; height: 24; radius: 6
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: screen.panel === modelData[0] ? Qt.rgba(1, 1, 1, 0.24) : (barHover.hovered ? Qt.rgba(1, 1, 1, 0.12) : "transparent")
+                    Image { anchors.centerIn: parent; width: 16; height: 16; sourceSize: Qt.size(32, 32); source: "icons/" + modelData[0] + ".svg" }
+                    HoverHandler { id: barHover }
+                    TapHandler { onTapped: screen.toggle(modelData[0]) }
+                    Accessible.role: Accessible.Button
+                    Accessible.name: modelData[1]
+                    Accessible.onPressAction: screen.toggle(modelData[0])
+                }
+            }
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                leftPadding: 8
+                color: "white"; font.pixelSize: 13; font.weight: Font.DemiBold
+                text: Qt.formatDate(screen.now, "ddd d MMM") + "   " + Qt.formatTime(screen.now, "HH:mm")
+            }
+        }
+    }
+
     // ── the dock ────────────────────────────────────────────────────────────
     // The edge it comes back from when it hides itself: the pointer there (or a tap, on a touch screen)
     Item {
         visible: screen.dockAutoHide
         x: screen.dockSide === "right" ? screen.width - width : 0
-        y: screen.dockVertical ? 0 : screen.height - height
+        y: screen.dockVertical ? screen.barHeight : screen.height - height
         width: screen.dockVertical ? 3 : screen.width
-        height: screen.dockVertical ? screen.height : 3
+        height: screen.dockVertical ? screen.height - screen.barHeight : 3
         HoverHandler { id: edgeHover; onHoveredChanged: if (!hovered) dockHold.restart() }
         TapHandler {
             acceptedDevices: PointerDevice.TouchScreen
@@ -1133,7 +1191,7 @@ Window {
     Rectangle {
         id: dock
         property real shownX: screen.dockSide === "left" ? 16 : screen.dockSide === "right" ? screen.width - width - 16 : (screen.width - width) / 2
-        property real shownY: screen.dockVertical ? (screen.height - height) / 2 : screen.height - height - 16
+        property real shownY: screen.dockVertical ? screen.barHeight + (screen.height - screen.barHeight - height) / 2 : screen.height - height - 16
         x: screen.dockShown || !screen.dockVertical ? shownX : (screen.dockSide === "left" ? -width - 8 : screen.width + 8)
         y: screen.dockShown || screen.dockVertical ? shownY : screen.height + 8
         Behavior on x { enabled: screen.dockSettled; NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
@@ -1159,8 +1217,6 @@ Window {
                 model: [
                     { icon: "connect", panel: "connect", label: "Remote desktop" }
                 ].concat(screen.browserInfo && screen.browserInfo.enabled ? [{ icon: "browser", panel: "", label: "Web browser" }] : []).concat([
-                    { icon: "vpn", panel: "vpn", label: "VPN" },
-                    { icon: "network", panel: "network", label: "Network" },
                     { icon: "settings", panel: "settings", label: "Settings" }
                 ])
                 delegate: DockButton {
@@ -1182,38 +1238,6 @@ Window {
                 }
             }
 
-            Rectangle {
-                width: screen.dockVertical ? 40 * screen.dockScale : 1; height: screen.dockVertical ? 1 : 40 * screen.dockScale
-                color: Qt.rgba(1, 1, 1, 0.18)
-            }
-
-            // The time and date (in the zone from Settings › Time); in a side dock's narrow column they shrink to fit
-            Column {
-                width: (screen.dockVertical ? 62 : 96) * screen.dockScale
-                Text {
-                    width: parent.width
-                    horizontalAlignment: Text.AlignHCenter
-                    fontSizeMode: Text.HorizontalFit; minimumPixelSize: 9
-                    color: "white"
-                    font.pixelSize: 20 * screen.dockScale
-                    font.weight: Font.DemiBold
-                    text: Qt.formatTime(screen.now, "HH:mm")
-                }
-                Text {
-                    width: parent.width
-                    horizontalAlignment: Text.AlignHCenter
-                    fontSizeMode: Text.HorizontalFit; minimumPixelSize: 7
-                    color: Qt.rgba(1, 1, 1, 0.7)
-                    font.pixelSize: 12 * screen.dockScale
-                    text: Qt.formatDate(screen.now, screen.dockVertical ? "d MMM" : "ddd d MMM")
-                }
-            }
-
-            DockButton {
-                icon: "power"; label: "Power"
-                open: screen.panel === "power"
-                onActivated: screen.toggle("power")
-            }
         }
     }
 
