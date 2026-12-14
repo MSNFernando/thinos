@@ -90,6 +90,18 @@ Done in 0.2.8 (2026-12-14, owner's report: the dock showed the wrong time, and a
 - **Settings › Dock › Size:** small, medium or large. A side dock's time and date shrink to fit its column.
 - Windows that can't be resized (an app's message box) keep their own size, centred, instead of being maximized.
 
+## Window management (Connect, 0.2.9)
+
+Done in 0.2.9 (2026-12-14, owner's report: minimizing or resizing the browser seemed to freeze it):
+
+- Windows start maximized in the room the dock leaves. An app's own title bar buttons now work: **restore** (the
+  window floats at 70% of the room, moved by dragging its title bar and resized by its edges), **maximize** again, and
+  **minimize** (hidden until it's chosen in the dock or the window list, which marks it). Clicking a window brings it
+  to the front. Several browser windows (Ctrl+N) are listed by the dock's browser button.
+- Still to come: dragging a tab out into a window of its own (Chromium's tab drag needs drag-and-drop delivered to
+  windows nested in the shell's window layer, or the xdg-toplevel-drag protocol); a task manager (force quit),
+  keyboard shortcuts (switching windows), and touchpad settings (tap to click, two-finger scrolling).
+
 ## Test channels
 
 Dev builds can follow the dev channel or a test channel for an experiment (`topbar`: a top bar instead of the
