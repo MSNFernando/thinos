@@ -192,9 +192,9 @@ install -m 0755 "$HERE/thinos-update" "$ROOT/usr/sbin/thinos-update"
 # dev-signed list can never update a release-built device
 case "${THINOS_UPDATE_KEY:-release}" in
     release) install -m 0644 "$HERE/update.pub" "$ROOT/usr/share/thinos/update.pub"; echo stable > "$ROOT/usr/share/thinos/update-channel" ;;
-    # A test build for an experiment: THINOS_UPDATE_CHANNEL=topbar (its own channel, still the dev key)
+    # THINOS_UPDATE_CHANNEL: dev (a test channel for an experiment would be added here; topbar was retired in 0.2.13)
     dev) install -m 0644 "$HERE/update-dev.pub" "$ROOT/usr/share/thinos/update.pub"
-         case "${THINOS_UPDATE_CHANNEL:-dev}" in dev|topbar) ;; *) echo "THINOS_UPDATE_CHANNEL must be dev or topbar" >&2; exit 1 ;; esac
+         case "${THINOS_UPDATE_CHANNEL:-dev}" in dev) ;; *) echo "THINOS_UPDATE_CHANNEL must be dev" >&2; exit 1 ;; esac
          echo "${THINOS_UPDATE_CHANNEL:-dev}" > "$ROOT/usr/share/thinos/update-channel" ;;
     *) echo "THINOS_UPDATE_KEY must be release or dev" >&2; exit 1 ;;
 esac

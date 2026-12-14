@@ -1,6 +1,6 @@
 #!/bin/sh
 # Updates, for Settings: ?action=status (the default), check, install, channel&channel=… (stable or beta for release
-# builds; dev or topbar, a test channel, for dev builds).
+# builds; dev for dev builds: the top bar test channel was retired).
 # check and install run in the background (thinos-update); the shell polls status while they run.
 . /usr/lib/thinos/agent-common.sh
 
@@ -15,8 +15,8 @@ case "$(param action)" in
     channel)
         c=$(param channel)
         case "$(cat /usr/share/thinos/update-channel 2>/dev/null):$c" in
-            dev:dev|dev:topbar|topbar:dev|topbar:topbar) ;;
-            dev:*|topbar:*) reply "409 Conflict" '{"error":"A dev build follows the dev channel or a test channel"}' ;;
+            dev:dev|topbar:dev) ;;
+            dev:*|topbar:*) reply "409 Conflict" '{"error":"A dev build follows the dev channel"}' ;;
             *:stable|*:beta) ;;
             *) reply "400 Bad Request" '{"error":"channel must be stable or beta"}' ;;
         esac

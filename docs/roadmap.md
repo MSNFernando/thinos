@@ -145,9 +145,11 @@ remote desktop, the browser and settings. One build for both: the top bar test b
 
 ## Test channels
 
-Dev builds can follow the dev channel or a test channel for an experiment (`topbar`: a top bar instead of the
-clock and status buttons in the dock, owner's request 2026-12-14). Settings › Updates › Channel moves a device
-between them; moving offers that channel's build even when its version isn't newer, so a device can go back.
+Dev builds can follow another channel for an experiment, signed with the dev key; moving to it, or back, offers
+its build even when its version isn't newer. The first, `topbar` (a top bar instead of the clock and status buttons
+in the dock, 2026-12-14), ended in 0.2.13 when the top bar became a layout setting: the owner's Lenovo moved to Dev,
+the channel's list and Imager entry were removed and the `topbar-*` branches deleted (its releases stay). A build from
+it follows dev.
 
 ## M4: updates
 

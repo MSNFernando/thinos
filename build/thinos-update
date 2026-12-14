@@ -16,8 +16,9 @@
 #
 # Settings (written by the agent) in /data/thinos/update.conf: channel=…, and feed=<URL> to use another list (tests).
 # Whatever the feed, the list must carry a good signature. Release builds follow stable or beta; dev builds (built
-# with the dev key, which signs nothing else) follow dev or a test channel for an experiment (topbar). Moving to a
-# test channel, or back, offers that channel's build even when its version isn't newer.
+# with the dev key, which signs nothing else) follow dev; a test channel for an experiment can be added beside it (the
+# top bar test channel, topbar, was retired in 0.2.13). Moving to another channel offers its build even when its
+# version isn't newer.
 set -u
 PUB=/usr/share/thinos/update.pub
 CONF=/data/thinos/update.conf
@@ -34,9 +35,10 @@ case "$slot" in a) other=b ;; b) other=a ;; *) other="" ;; esac
 
 # The channel this build came from, and the ones it may follow (as set; its own by default)
 builtin=$(cat /usr/share/thinos/update-channel 2>/dev/null); : "${builtin:=stable}"
-case "$builtin" in dev|topbar) allowed="dev topbar"; devkey=1 ;; *) allowed="stable beta"; devkey="" ;; esac
+# (topbar: the retired top bar test channel; a build from it follows dev)
+case "$builtin" in dev|topbar) allowed="dev"; devkey=1 ;; *) allowed="stable beta"; devkey="" ;; esac
 channel=$(sed -n 's/^channel=\([a-z]*\)$/\1/p' "$CONF" 2>/dev/null | tail -1)
-case " $allowed " in *" $channel "*) ;; *) channel=$builtin ;; esac
+case " $allowed " in *" $channel "*) ;; *) if [ -n "$devkey" ]; then channel=dev; else channel=$builtin; fi ;; esac
 feed=$(sed -n 's|^feed=\(https\{0,1\}://[A-Za-z0-9._~:/?&=%-]*\)$|\1|p' "$CONF" 2>/dev/null | tail -1); : "${feed:=$FEED_DEFAULT}"
 
 # The state the agent shows: written whole each time (a rename, so a reader never sees half of it)
