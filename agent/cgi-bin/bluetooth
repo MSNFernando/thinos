@@ -1,0 +1,90 @@
+#!/bin/sh
+# Bluetooth (Settings › Bluetooth; bluetooth/README.md), through bluetoothctl:
+#   ?action=status (the default)   the adapter (whether there is one, on, looking), the pairing under way, and the
+#                                  devices: paired ones, then others nearby that have a name
+#   ?action=power&on=1|0           switch Bluetooth on or off
+#   ?action=scan                   look for devices for 20 seconds
+#   ?action=pair&mac=…             pair, trust (so it reconnects by itself) and connect; in the background: a keyboard
+#                                  shows its passkey in status (type it on the keyboard, then Enter)
+#   ?action=connect|disconnect|forget&mac=…
+. /usr/lib/thinos/agent-common.sh
+RUN=/run/thinos-bluetooth
+mkdir -p -m 0700 "$RUN"
+
+bt() { bluetoothctl "$@" 2>/dev/null | tr -d '\033' | sed 's/\[[0-9;]*m//g; s/\r//g'; }
+mac() {  # m: the mac parameter, checked (not in a $(…): reply must end the request)
+    m=$(param mac | tr 'a-f' 'A-F')
+    printf '%s' "$m" | grep -qE '^([0-9A-F]{2}-){5}[0-9A-F]{2}$' || reply "400 Bad Request" '{"error":"no such device"}'
+    m=$(echo "$m" | tr '-' ':')
+}
+
+status() {
+    if ! bt list | grep -q '^Controller '; then
+        reply "200 OK" '{"adapter":false,"powered":false,"discovering":false,"devices":[]}'
+    fi
+    show=$(bt show)
+    powered=false; printf '%s' "$show" | grep -q 'Powered: yes' && powered=true
+    disc=false; printf '%s' "$show" | grep -q 'Discovering: yes' && disc=true
+    # Each device: MAC, name, icon (input-keyboard, input-mouse, audio-headset…), paired, connected
+    devs=$(bt devices | sed -n 's/^Device \([0-9A-F:]\{17\}\) .*/\1/p' | head -40 | while read -r m; do
+        i=$(bt info "$m")
+        name=$(printf '%s' "$i" | sed -n 's/^[[:space:]]*Name: //p' | head -1)
+        [ -n "$name" ] || continue
+        icon=$(printf '%s' "$i" | sed -n 's/^[[:space:]]*Icon: //p' | head -1)
+        p=false; printf '%s' "$i" | grep -q 'Paired: yes' && p=true
+        c=false; printf '%s' "$i" | grep -q 'Connected: yes' && c=true
+        printf '%s\t%s\t%s\t%s\t%s\n' "$m" "$name" "$icon" "$p" "$c"
+    done | jq -R -s -c 'split("\n") | map(select(length > 0) | split("\t")
+        | {mac: (.[0] | gsub(":"; "-")), name: .[1], icon: .[2], paired: (.[3] == "true"), connected: (.[4] == "true")})
+        | sort_by(if .paired then 0 else 1 end, .name)')
+    # The pairing under way or last done: its passkey (shown on screen, typed on the keyboard) and how it went
+    pairing=null
+    if [ -s "$RUN/pair.mac" ]; then
+        pm=$(cat "$RUN/pair.mac"); log=$RUN/pair.log
+        key=$(sed -n 's/.*Passkey: \([0-9]\{6\}\).*/\1/p' "$log" 2>/dev/null | tail -1)
+        [ -n "$key" ] || key=$(sed -n 's/.*Confirm passkey \([0-9]\{6\}\).*/\1/p' "$log" 2>/dev/null | tail -1)
+        if [ -s "$RUN/pair.pid" ] && kill -0 "$(cat "$RUN/pair.pid")" 2>/dev/null; then st=pairing
+        elif grep -q '^done 0$' "$log" 2>/dev/null; then st=done
+        else st=failed; fi
+        err=""
+        [ "$st" = failed ] && { grep -qi 'AuthenticationFailed\|Authentication Failed' "$log" && err="The code wasn't accepted" \
+            || { grep -qi 'AuthenticationCanceled\|Canceled\|timed out\|Timeout' "$log" && err="The device didn't answer in time: put it in pairing mode and try again"; } \
+            || err="It couldn't be paired"; }
+        pairing=$(jq -n -c --arg mac "$(echo "$pm" | tr ':' '-')" --arg state "$st" --arg passkey "$key" --arg error "$err" \
+            '{mac: $mac, state: $state, passkey: $passkey, error: $error}')
+    fi
+    reply "200 OK" "$(jq -n -c --argjson p "$powered" --argjson d "$disc" --argjson devs "$devs" --argjson pairing "$pairing" \
+        '{adapter: true, powered: $p, discovering: $d, devices: $devs, pairing: $pairing}')"
+}
+
+case "$(param action)" in
+    ''|status) status ;;
+    power)
+        case "$(param on)" in 1) bt power on >/dev/null ;; 0) bt power off >/dev/null ;;
+            *) reply "400 Bad Request" '{"error":"on must be 1 or 0"}' ;; esac
+        status ;;
+    scan)
+        setsid sh -c 'bluetoothctl --timeout 20 scan on' </dev/null >/dev/null 2>&1 &
+        sleep 1
+        status ;;
+    pair)
+        mac
+        [ -s "$RUN/pair.pid" ] && kill -0 "$(cat "$RUN/pair.pid")" 2>/dev/null \
+            && reply "409 Conflict" '{"error":"Another device is being paired"}'
+        echo "$m" > "$RUN/pair.mac"; : > "$RUN/pair.log"
+        # As a keyboard-and-display agent: a keyboard gets a passkey to type (shown in status); a request to confirm
+        # one, or to allow a service, is answered yes (the user chose this device)
+        setsid sh -c "echo \$\$ > $RUN/pair.pid
+            yes yes 2>/dev/null | bluetoothctl --agent KeyboardDisplay --timeout 60 pair $m >> $RUN/pair.log 2>&1
+            bluetoothctl info $m | grep -q 'Paired: yes' || { echo 'done 1' >> $RUN/pair.log; exit 1; }
+            bluetoothctl trust $m >> $RUN/pair.log 2>&1
+            bluetoothctl --timeout 15 connect $m >> $RUN/pair.log 2>&1
+            echo 'done 0' >> $RUN/pair.log" </dev/null >/dev/null 2>&1 &
+        sleep 2
+        logger -t thinos-agent "bluetooth: pairing $m"
+        status ;;
+    connect) mac; bt --timeout 15 connect "$m" >/dev/null; status ;;
+    disconnect) mac; bt disconnect "$m" >/dev/null; status ;;
+    forget) mac; bt remove "$m" >/dev/null; logger -t thinos-agent "bluetooth: forgot $m"; status ;;
+    *) reply "400 Bad Request" '{"error":"action must be status, power, scan, pair, connect, disconnect or forget"}' ;;
+esac

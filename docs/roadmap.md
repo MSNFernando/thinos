@@ -114,6 +114,14 @@ Done in 0.2.10 (2026-12-14, owner's reports from the T450s):
   volume and mute keys with a moment's level on screen; the speakers rather than HDMI by default; 20% until set.
 - Next: Bluetooth (keyboards and mice), keyboard shortcuts, a task manager, dragging tabs out of the browser.
 
+## Bluetooth (Connect, 0.2.11)
+
+Done in 0.2.11 (2026-12-14, owner's request: "how will users connect a Bluetooth mouse and keyboard"):
+`bluetooth/README.md`. BlueZ with adapters on at start and trusted devices reconnecting; pairings on thinos-data;
+Settings › Bluetooth (on/off, nearby devices, pair with a keyboard's code shown, connect, disconnect, forget);
+firmware for Intel, Realtek, Qualcomm, MediaTek and Broadcom chips (about 17 MB). Tested in QEMU without hardware
+(a stand-in for bluetoothctl): to be tried on the T450s.
+
 ## Test channels
 
 Dev builds can follow the dev channel or a test channel for an experiment (`topbar`: a top bar instead of the

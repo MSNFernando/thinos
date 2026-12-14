@@ -250,7 +250,7 @@ Window {
     function toggle(name) { panel = (panel === name) ? "" : name }
     onPanelChanged: {
         if (panel === "network") { refreshNetwork(); wifiChosen = ""; wifiError = ""; wifi("scan") }
-        if (panel === "settings") { refreshAbout(); refreshUpdate(); browser(""); refreshPower(); refreshDock(); refreshTime(); refreshTouchpad(); refreshSound(); zonePicking = false }
+        if (panel === "settings") { refreshAbout(); refreshUpdate(); browser(""); refreshPower(); refreshDock(); refreshTime(); refreshTouchpad(); refreshSound(); bluetooth(""); zonePicking = false }
         if (panel === "") dockHold.restart()
         if (panel === "vpn") { vpnError = ""; refreshVpn() }
         if (panel === "connect") { remoteError = ""; remoteChosen = ""; remoteEditing = null; remote("status") }
@@ -401,6 +401,24 @@ Window {
     Shortcut { sequence: "Volume Up"; context: Qt.ApplicationShortcut; onActivated: screen.sound("up", true) }
     Shortcut { sequence: "Volume Down"; context: Qt.ApplicationShortcut; onActivated: screen.sound("down", true) }
     Shortcut { sequence: "Volume Mute"; context: Qt.ApplicationShortcut; onActivated: screen.sound("set&mute=toggle", true) }
+
+    // ── Bluetooth (Settings › Bluetooth; agent: bluetooth): polled while it's looking for devices or pairing ──
+    property var btInfo: null
+    property string btError: ""
+    function bluetooth(q) {
+        agent("bluetooth" + (q ? "?action=" + q : ""), function(b, e) { if (b) btInfo = b; btError = e })
+    }
+    function btKind(icon) {
+        return ({ "input-keyboard": "Keyboard", "input-mouse": "Mouse", "input-tablet": "Tablet", "input-gaming": "Game controller",
+                  "audio-headset": "Headset", "audio-headphones": "Headphones", "audio-card": "Speaker", "phone": "Phone",
+                  "computer": "Computer" })[icon] || ""
+    }
+    Timer {
+        interval: 2500; repeat: true
+        running: screen.panel === "settings" && !!screen.btInfo
+                 && (screen.btInfo.discovering || (!!screen.btInfo.pairing && screen.btInfo.pairing.state === "pairing"))
+        onTriggered: screen.bluetooth("")
+    }
 
     // ── the touchpad (Settings › Touchpad, when there's one): read by the shell's input shim (input/) ──
     property var touchpadInfo: null
@@ -931,7 +949,7 @@ Window {
                     Item {
                         id: volSlider
                         width: 140; height: 30
-                        property real shown: screen.soundInfo ? screen.soundInfo.volume : 0
+                        property real shown: screen.soundInfo && screen.soundInfo.volume !== undefined ? screen.soundInfo.volume : 0
                         property bool dragging: false
                         property real dragValue: 0
                         property real value: dragging ? dragValue : shown
@@ -961,7 +979,7 @@ Window {
                     Choice {
                         anchors.verticalCenter: parent.verticalCenter
                         text: screen.soundInfo && screen.soundInfo.muted ? "Unmute" : "Mute"
-                        selected: !!screen.soundInfo && screen.soundInfo.muted
+                        selected: !!screen.soundInfo && screen.soundInfo.muted === true
                         onClicked: screen.sound("set&mute=toggle", false)
                     }
                 }
@@ -976,6 +994,70 @@ Window {
                             selected: screen.soundInfo.card === modelData.id
                             onClicked: screen.sound("set&card=" + modelData.id, false)
                         }
+                    }
+                }
+
+                // Bluetooth (keyboards, mice, headsets)
+                Rectangle { width: parent.width; height: 1; color: Qt.rgba(1, 1, 1, 0.12) }
+                Text { text: "Bluetooth"; color: "white"; font.pixelSize: 15; font.weight: Font.DemiBold }
+                Column {
+                    id: btBox
+                    width: parent.width
+                    spacing: 8
+                    property var b: screen.btInfo
+                    property var pairing: b ? b.pairing : null
+                    Text {
+                        visible: screen.btError !== "" || (!!btBox.b && !btBox.b.adapter)
+                        width: parent.width; wrapMode: Text.Wrap; font.pixelSize: 14
+                        color: screen.btError ? "#fca5a5" : Qt.rgba(1, 1, 1, 0.6)
+                        text: screen.btError || "This device has no Bluetooth."
+                    }
+                    Row {
+                        visible: !!btBox.b && btBox.b.adapter
+                        spacing: 6
+                        Text { text: "Bluetooth"; width: 120; color: Qt.rgba(1, 1, 1, 0.6); font.pixelSize: 14; anchors.verticalCenter: parent.verticalCenter }
+                        Choice { text: "On"; selected: !!btBox.b && btBox.b.powered; onClicked: screen.bluetooth("power&on=1") }
+                        Choice { text: "Off"; selected: !!btBox.b && !btBox.b.powered; onClicked: screen.bluetooth("power&on=0") }
+                    }
+                    // The pairing under way: a keyboard's code to type on it
+                    Text {
+                        visible: !!btBox.pairing && btBox.pairing.state !== "done"
+                        width: parent.width; wrapMode: Text.Wrap; font.pixelSize: 14
+                        color: btBox.pairing && btBox.pairing.state === "failed" ? "#fca5a5" : "white"
+                        text: !btBox.pairing ? "" : btBox.pairing.state === "failed" ? btBox.pairing.error
+                              : btBox.pairing.passkey ? "On the keyboard, type " + btBox.pairing.passkey + " and press Enter."
+                              : "Pairing…"
+                    }
+                    Repeater {
+                        model: btBox.b && btBox.b.powered ? btBox.b.devices : []
+                        Rectangle {
+                            width: btBox.width; height: 44; radius: 10
+                            color: Qt.rgba(1, 1, 1, modelData.connected ? 0.10 : 0.04)
+                            Column {
+                                anchors.verticalCenter: parent.verticalCenter
+                                x: 12; width: parent.width - btButtons.width - 32
+                                Text { width: parent.width; elide: Text.ElideRight; text: modelData.name; color: "white"; font.pixelSize: 14 }
+                                Text {
+                                    width: parent.width; elide: Text.ElideRight; font.pixelSize: 12; color: Qt.rgba(1, 1, 1, 0.6)
+                                    text: [screen.btKind(modelData.icon), modelData.connected ? "Connected" : modelData.paired ? "Paired" : ""]
+                                          .filter(function(t) { return t !== "" }).join(" · ")
+                                }
+                            }
+                            Row {
+                                id: btButtons
+                                anchors.right: parent.right; anchors.rightMargin: 8; anchors.verticalCenter: parent.verticalCenter
+                                spacing: 6
+                                Choice { visible: !modelData.paired; text: "Pair"; onClicked: screen.bluetooth("pair&mac=" + modelData.mac) }
+                                Choice { visible: modelData.paired && !modelData.connected; text: "Connect"; onClicked: screen.bluetooth("connect&mac=" + modelData.mac) }
+                                Choice { visible: modelData.connected; text: "Disconnect"; onClicked: screen.bluetooth("disconnect&mac=" + modelData.mac) }
+                                Choice { visible: modelData.paired; text: "Forget"; onClicked: screen.bluetooth("forget&mac=" + modelData.mac) }
+                            }
+                        }
+                    }
+                    PanelButton {
+                        visible: !!btBox.b && btBox.b.powered
+                        text: btBox.b && btBox.b.discovering ? "Looking for devices…" : "Look for devices"
+                        onClicked: screen.bluetooth("scan")
                     }
                 }
 
