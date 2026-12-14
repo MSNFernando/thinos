@@ -129,7 +129,7 @@ chroot "$ROOT" addgroup thinos input
 chroot "$ROOT" addgroup -S wayland
 chroot "$ROOT" addgroup thinos wayland
 chroot "$ROOT" adduser -D -H -h /run/browser -s /sbin/nologin -g "thinOS web browser" browser
-for g in wayland video; do chroot "$ROOT" addgroup browser "$g"; done
+for g in wayland video audio; do chroot "$ROOT" addgroup browser "$g"; done
 mkdir -p "$ROOT/etc/chromium/policies/managed" "$ROOT/usr/lib/thinos"
 install -m 0644 "$HERE/../browser/policy.json" "$ROOT/etc/chromium/policies/managed/thinos.json"
 install -m 0755 "$HERE/../browser/browser-session" "$ROOT/usr/lib/thinos/browser-session"
@@ -150,6 +150,21 @@ P="$ROOT/usr/lib/qt6/qml/ThinOS/Power"
 mkdir -p "$P"
 install -m 0755 "$WORK/plugin/ThinOS/Power/libthinospower.so" "$P/"
 install -m 0644 "$WORK/plugin/ThinOS/Power/qmldir" "$WORK/plugin/ThinOS/Power/thinospower.qmltypes" "$P/"
+# The shell's input shim (input/: touchpad scrolling and settings, and wl_pointer frames so apps act on scrolling),
+# loaded into the shell with LD_PRELOAD; debug images also get a virtual touchpad for tests (and uinput, which it
+# needs)
+log "the input shim"
+apk add -q gcc musl-dev libinput-dev wayland-dev linux-headers
+gcc -O2 -Wall -shared -fPIC -o "$ROOT/usr/lib/thinos/libthinos-input.so" "$HERE/../input/thinos-input.c" \
+    "$HERE/../input/thinos-wayland.c" -ldl -linput -lwayland-server
+# Sound (sound/): the volume tool (alsa-lib's mixer) and the output's setup at each start
+apk add -q alsa-lib-dev
+gcc -O2 -Wall -o "$ROOT/usr/lib/thinos/thinos-volume" "$HERE/../sound/thinos-volume.c" -lasound
+install -m 0755 "$HERE/../sound/sound-setup" "$ROOT/usr/lib/thinos/sound-setup"
+if [ "${THINOS_DEBUG:-}" = 1 ]; then
+    gcc -O2 -Wall -o "$ROOT/usr/lib/thinos/test-touchpad" "$HERE/../input/test-touchpad.c"
+    echo uinput >> "$ROOT/etc/modules"
+fi
 cp "$HERE/../wallpapers/1920x1080/ember-light.webp" "$ROOT/usr/share/thinos/wallpapers/"
 install -m 0755 "$HERE/thinos-shell" "$ROOT/etc/init.d/thinos-shell"
 # The agent: what the shell asks the system for (agent/; served on 127.0.0.1 only). Only cgi-bin is under httpd's

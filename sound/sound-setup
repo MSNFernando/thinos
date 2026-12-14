@@ -1,0 +1,31 @@
+#!/bin/sh
+# The sound output (sound/README.md), set at each start by the agent (/etc is in memory) and when it's changed in
+# Settings: ALSA's default card in /etc/asound.conf, then the saved volume.
+# The card is the one chosen (/data/thinos/sound.conf, card=ID), else the first that isn't only HDMI or DisplayPort
+# (on laptops the HDMI card often comes first, and sound went to a screen without speakers).
+CONF=/data/thinos/sound.conf
+get() { sed -n "s/^$1=\([A-Za-z0-9_-]*\)$/\1/p" "$CONF" 2>/dev/null | tail -1; }
+
+cards=$(for c in /proc/asound/card[0-9]*; do [ -d "$c" ] && cat "$c/id"; done)
+want=$(get card)
+card=""
+for id in $cards; do [ "$id" = "$want" ] && card=$id; done
+if [ -z "$card" ]; then
+    for id in $cards; do
+        case "$id" in HDMI|NVidia|Generic*HDMI*) continue ;; esac
+        grep -qs 'HDMI\|DP' "/proc/asound/$id/pcm0p/info" && ! grep -qs 'Analog\|ALC\|Speaker' "/proc/asound/$id/pcm0p/info" && continue
+        card=$id; break
+    done
+fi
+[ -n "$card" ] || card=$(echo "$cards" | head -1)
+# ALSA's defaults take the card's number (alsa.conf's own are numbers; a name there is refused): /proc/asound/ID is
+# a link to cardN
+if [ -n "$card" ]; then
+    n=$(readlink "/proc/asound/$card" | sed -n 's/^card\([0-9]*\)$/\1/p')
+    [ -n "$n" ] && printf '# The sound output (thinOS: sound/sound-setup): card %s\ndefaults.pcm.card %s\ndefaults.ctl.card %s\n' \
+        "$card" "$n" "$n" > /etc/asound.conf
+fi
+# The saved volume; until there is one, 20% (owner, 2026-12-14; ALSA starts every card muted at 0, so nothing would be heard)
+v=$(get volume); /usr/lib/thinos/thinos-volume set "${v:-20}" >/dev/null 2>&1
+[ "$(get muted)" = true ] && /usr/lib/thinos/thinos-volume mute on >/dev/null 2>&1
+exit 0

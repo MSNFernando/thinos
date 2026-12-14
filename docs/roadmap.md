@@ -102,6 +102,18 @@ Done in 0.2.9 (2026-12-14, owner's report: minimizing or resizing the browser se
   windows nested in the shell's window layer, or the xdg-toplevel-drag protocol); a task manager (force quit),
   keyboard shortcuts (switching windows), and touchpad settings (tap to click, two-finger scrolling).
 
+## Scrolling, the touchpad and sound (Connect, 0.2.10)
+
+Done in 0.2.10 (2026-12-14, owner's reports from the T450s):
+
+- **Scrolling** (`input/README.md`): no app scrolled, with a mouse wheel or a touchpad. A shim loaded into the shell
+  gives QtWayland's pointer the frame events Chromium waits for, and passes touchpad (two-finger) scrolling, which
+  Qt's libinput handler dropped.
+- **Settings › Touchpad** (laptops): tap to click (on), natural scrolling (off), pointer speed.
+- **Sound** (`sound/README.md`): Settings › Sound (volume, mute, and the output when there's more than one), the
+  volume and mute keys with a moment's level on screen; the speakers rather than HDMI by default; 20% until set.
+- Next: Bluetooth (keyboards and mice), keyboard shortcuts, a task manager, dragging tabs out of the browser.
+
 ## Test channels
 
 Dev builds can follow the dev channel or a test channel for an experiment (`topbar`: a top bar instead of the

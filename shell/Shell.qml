@@ -250,7 +250,7 @@ Window {
     function toggle(name) { panel = (panel === name) ? "" : name }
     onPanelChanged: {
         if (panel === "network") { refreshNetwork(); wifiChosen = ""; wifiError = ""; wifi("scan") }
-        if (panel === "settings") { refreshAbout(); refreshUpdate(); browser(""); refreshPower(); refreshDock(); refreshTime(); zonePicking = false }
+        if (panel === "settings") { refreshAbout(); refreshUpdate(); browser(""); refreshPower(); refreshDock(); refreshTime(); refreshTouchpad(); refreshSound(); zonePicking = false }
         if (panel === "") dockHold.restart()
         if (panel === "vpn") { vpnError = ""; refreshVpn() }
         if (panel === "connect") { remoteError = ""; remoteChosen = ""; remoteEditing = null; remote("status") }
@@ -384,6 +384,28 @@ Window {
     Timer { id: settle; interval: 300; onTriggered: screen.dockSettled = true }
     // A moment's grace after the pointer leaves (or a panel closes), and longer after a tap on the edge
     Timer { id: dockHold; interval: 700 }
+
+    // ── sound (agent: sound): the volume keys (with a moment's level on screen) and Settings › Sound ──
+    property var soundInfo: null
+    property bool soundShown: false
+    function refreshSound() { agent("sound", function(b, e) { if (b) soundInfo = b }) }
+    function sound(q, show) {
+        agent("sound?action=" + q, function(b, e) {
+            if (!b) return
+            soundInfo = b
+            if (show) { soundShown = true; soundHide.restart() }
+        })
+    }
+    Timer { id: soundHide; interval: 1500; onTriggered: screen.soundShown = false }
+    // A laptop's volume keys (and a keyboard's media keys), whatever has the keyboard
+    Shortcut { sequence: "Volume Up"; context: Qt.ApplicationShortcut; onActivated: screen.sound("up", true) }
+    Shortcut { sequence: "Volume Down"; context: Qt.ApplicationShortcut; onActivated: screen.sound("down", true) }
+    Shortcut { sequence: "Volume Mute"; context: Qt.ApplicationShortcut; onActivated: screen.sound("set&mute=toggle", true) }
+
+    // ── the touchpad (Settings › Touchpad, when there's one): read by the shell's input shim (input/) ──
+    property var touchpadInfo: null
+    function refreshTouchpad() { agent("touchpad", function(b, e) { if (b) touchpadInfo = b }) }
+    function setTouchpad(q) { agent("touchpad?action=set&" + q, function(b, e) { if (b) touchpadInfo = b }) }
 
     // ── time: the clock in the zone chosen in Settings › Time (agent: time; the clock itself is set from the
     // internet). The shell runs in UTC and adds the zone's offset, asked for again every minute (summer time) ──
@@ -894,6 +916,69 @@ Window {
                 Field { visible: !!parent.i; label: "Settings"; value: parent.i ? (parent.i.settingsKept ? "Kept on this device" : "Not kept (no data partition)") : "" }
                 Field { visible: !!parent.i; label: "Running for"; value: parent.i ? screen.duration(parent.i.uptimeSeconds) : "" }
 
+                // Sound
+                Rectangle { width: parent.width; height: 1; color: Qt.rgba(1, 1, 1, 0.12) }
+                Text { text: "Sound"; color: "white"; font.pixelSize: 15; font.weight: Font.DemiBold }
+                Text {
+                    visible: !!screen.soundInfo && screen.soundInfo.control === undefined
+                    text: "No sound device was found."; color: Qt.rgba(1, 1, 1, 0.6); font.pixelSize: 14
+                }
+                Row {
+                    visible: !!screen.soundInfo && screen.soundInfo.control !== undefined
+                    spacing: 12
+                    Text { text: "Volume"; width: 120; color: Qt.rgba(1, 1, 1, 0.6); font.pixelSize: 14; anchors.verticalCenter: parent.verticalCenter }
+                    // Dragged or tapped; the level is sent when let go
+                    Item {
+                        id: volSlider
+                        width: 140; height: 30
+                        property real shown: screen.soundInfo ? screen.soundInfo.volume : 0
+                        property bool dragging: false
+                        property real dragValue: 0
+                        property real value: dragging ? dragValue : shown
+                        Rectangle {
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: parent.width; height: 6; radius: 3; color: Qt.rgba(1, 1, 1, 0.18)
+                            Rectangle { height: parent.height; radius: 3; color: "#60a5fa"; width: parent.width * volSlider.value / 100 }
+                        }
+                        Rectangle {
+                            width: 16; height: 16; radius: 8; color: "white"
+                            anchors.verticalCenter: parent.verticalCenter
+                            x: (volSlider.width - width) * volSlider.value / 100
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            preventStealing: true
+                            function at(mx) { return Math.round(Math.max(0, Math.min(100, mx / width * 100))) }
+                            onPressed: (m) => { volSlider.dragging = true; volSlider.dragValue = at(m.x) }
+                            onPositionChanged: (m) => { volSlider.dragValue = at(m.x) }
+                            onReleased: { screen.sound("set&volume=" + volSlider.dragValue, false); volSlider.dragging = false }
+                        }
+                    }
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: Math.round(volSlider.value) + "%"; color: "white"; font.pixelSize: 14; width: 40
+                    }
+                    Choice {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: screen.soundInfo && screen.soundInfo.muted ? "Unmute" : "Mute"
+                        selected: !!screen.soundInfo && screen.soundInfo.muted
+                        onClicked: screen.sound("set&mute=toggle", false)
+                    }
+                }
+                Row {
+                    visible: !!screen.soundInfo && !!screen.soundInfo.cards && screen.soundInfo.cards.length > 1
+                    spacing: 6
+                    Text { text: "Output"; width: 120; color: Qt.rgba(1, 1, 1, 0.6); font.pixelSize: 14; anchors.verticalCenter: parent.verticalCenter }
+                    Repeater {
+                        model: screen.soundInfo && screen.soundInfo.cards ? screen.soundInfo.cards : []
+                        Choice {
+                            text: modelData.name.replace(/^HDA (Intel|ATI|NVidia) /, "")
+                            selected: screen.soundInfo.card === modelData.id
+                            onClicked: screen.sound("set&card=" + modelData.id, false)
+                        }
+                    }
+                }
+
                 // Time
                 Rectangle { width: parent.width; height: 1; color: Qt.rgba(1, 1, 1, 0.12) }
                 Text { text: "Time"; color: "white"; font.pixelSize: 15; font.weight: Font.DemiBold }
@@ -967,6 +1052,30 @@ Window {
                     visible: screen.dockAutoHide
                     width: parent.width; wrapMode: Text.Wrap; font.pixelSize: 13; color: Qt.rgba(1, 1, 1, 0.6)
                     text: "While a window is open, the dock hides. Move the pointer to the " + screen.dockSide + " edge of the screen (or tap it) to bring it back."
+                }
+
+                // The touchpad (laptops)
+                Rectangle { visible: !!screen.touchpadInfo && screen.touchpadInfo.present; width: parent.width; height: 1; color: Qt.rgba(1, 1, 1, 0.12) }
+                Text { visible: !!screen.touchpadInfo && screen.touchpadInfo.present; text: "Touchpad"; color: "white"; font.pixelSize: 15; font.weight: Font.DemiBold }
+                Repeater {
+                    model: !!screen.touchpadInfo && screen.touchpadInfo.present ? [
+                        { key: "tap", label: "Tap to click", choices: [["on", "On"], ["off", "Off"]] },
+                        { key: "natural", label: "Natural scrolling", choices: [["on", "On"], ["off", "Off"]] },
+                        { key: "speed", label: "Pointer speed", choices: [["slow", "Slow"], ["medium", "Medium"], ["fast", "Fast"]] }
+                    ] : []
+                    Row {
+                        spacing: 6
+                        property var row: modelData
+                        Text { text: modelData.label; width: 120; color: Qt.rgba(1, 1, 1, 0.6); font.pixelSize: 14; anchors.verticalCenter: parent.verticalCenter }
+                        Repeater {
+                            model: modelData.choices
+                            Choice {
+                                text: modelData[1]
+                                selected: !!screen.touchpadInfo && screen.touchpadInfo[parent.row.key] === modelData[0]
+                                onClicked: screen.setTouchpad(parent.row.key + "=" + modelData[0])
+                            }
+                        }
+                    }
                 }
 
                 // Power
@@ -1103,6 +1212,34 @@ Window {
                 }
             }
         }
+        }
+    }
+
+    // The volume, for a moment after a volume key
+    Rectangle {
+        visible: screen.soundShown && !!screen.soundInfo && screen.soundInfo.control !== undefined
+        z: 900
+        anchors.horizontalCenter: parent.horizontalCenter
+        y: screen.height * 0.72
+        width: 260; height: 56; radius: 16
+        color: Qt.rgba(0.08, 0.08, 0.10, 0.88)
+        border.color: Qt.rgba(1, 1, 1, 0.12)
+        Row {
+            anchors.centerIn: parent
+            spacing: 14
+            Image {
+                anchors.verticalCenter: parent.verticalCenter
+                width: 24; height: 24; sourceSize: Qt.size(48, 48)
+                source: "icons/" + (screen.soundInfo && (screen.soundInfo.muted || screen.soundInfo.volume === 0) ? "sound-muted" : "sound") + ".svg"
+            }
+            Rectangle {
+                anchors.verticalCenter: parent.verticalCenter
+                width: 180; height: 6; radius: 3; color: Qt.rgba(1, 1, 1, 0.18)
+                Rectangle {
+                    height: parent.height; radius: 3; color: "white"
+                    width: parent.width * (screen.soundInfo && !screen.soundInfo.muted ? screen.soundInfo.volume : 0) / 100
+                }
+            }
         }
     }
 
