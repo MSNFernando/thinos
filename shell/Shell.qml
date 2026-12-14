@@ -1281,10 +1281,10 @@ Window {
                         // one, or back, offers its build even when it isn't newer)
                         Row {
                             spacing: 8
-                            property bool devBuild: !!upd.u && (upd.u.channel === "dev" || upd.u.channel === "topbar")
+                            property bool devBuild: !!upd.u && upd.u.channel === "dev"
                             Text { text: "Channel"; width: 120; color: Qt.rgba(1, 1, 1, 0.6); font.pixelSize: 14; anchors.verticalCenter: parent.verticalCenter }
                             Repeater {
-                                model: parent.devBuild ? [["dev", "Dev"], ["topbar", "Top bar test"]] : [["stable", "Stable"], ["beta", "Beta"]]
+                                model: parent.devBuild ? [["dev", "Dev"]] : [["stable", "Stable"], ["beta", "Beta"]]
                                 Choice {
                                     text: modelData[1]
                                     selected: !!upd.u && upd.u.channel === modelData[0]

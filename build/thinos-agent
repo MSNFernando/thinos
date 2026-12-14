@@ -25,10 +25,6 @@ start_pre() {
     ( umask 077; printf '%s' "$token" > /run/thinos-agent/token )
     ( umask 077; printf '%s' "$token" > /run/thinos/agent-token )
     chown thinos:thinos /run/thinos/agent-token
-    # A device that ran the top bar test build (channel topbar) keeps the top bar as its layout (Settings › Dock)
-    if [ "$(cat /usr/share/thinos/update-channel 2>/dev/null)" = topbar ] && ! grep -qs '^layout=' /data/thinos/dock.conf; then
-        mkdir -p /data/thinos && echo layout=topbar >> /data/thinos/dock.conf
-    fi
     # Sound: the output (the speakers rather than HDMI, unless another was chosen) and the saved volume
     /usr/lib/thinos/sound-setup
     # The time zone chosen in Settings (agent: time); /etc is in memory, so it's set again at each start. The image's

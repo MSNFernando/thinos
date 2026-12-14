@@ -4,7 +4,7 @@
 #     VERSION            e.g. 0.2.3 (the release v<VERSION> must carry SLOT_IMAGE as thinos-<VERSION>-slot.sqfs)
 #     SLOT_IMAGE         the build's thinos-<VERSION>-slot.sqfs
 #     RELEASES_CHECKOUT  a clone of MSNFernando/vbase-releases; writes thinos/<channel>.json and .json.minisig there
-#     CHANNEL            stable and/or beta (signed with the release key), or dev or topbar (a test channel) (the dev
+#     CHANNEL            stable and/or beta (signed with the release key), or dev (the dev
 #                        key, for dev builds)
 # The signing key comes from THINOS_SIGNING_KEY (a minisign secret key file). Neither key is in this repository: the
 # release key is kept in 1Password; the dev key stays on the build machine (~/.config/thinos-signing/thinos-dev.key). minisign runs from Alpine in Docker when it isn't installed here.
@@ -31,7 +31,7 @@ sign() {  # sign() FILE
 }
 
 for channel in "$@"; do
-    case "$channel" in stable|beta|dev|topbar) ;; *) echo "channel must be stable, beta, dev or topbar" >&2; exit 2 ;; esac
+    case "$channel" in stable|beta|dev) ;; *) echo "channel must be stable, beta or dev" >&2; exit 2 ;; esac
     f="$OUT/thinos/$channel.json"
     cat > "$f" <<EOF
 {
