@@ -57,6 +57,8 @@ Window {
         WaylandOutput {
             sizeFollowsWindow: true
             window: screen
+            // Where windows go: what the dock leaves (QtWayland's xdg-shell code sizes maximized windows to it)
+            availableGeometry: Qt.rect(screen.windowArea.x, screen.windowArea.y, screen.windowArea.width, screen.windowArea.height)
         }
 
         XdgShell {
@@ -74,6 +76,9 @@ Window {
     }
 
     ListModel { id: windows }
+    // The room for windows: all of the screen but the dock's (nothing for the dock when it hides itself)
+    property rect windowArea: Qt.rect(dockSide === "left" ? dockRoom : 0, 0,
+                                      width - (dockVertical ? dockRoom : 0), height - (dockVertical ? 0 : dockRoom))
     // Counted again whenever a window opens, closes or names its app
     property int windowsChanged: 0
     // A remote desktop's windows are its client's (the agent names each session's client process: remote-session);
@@ -141,14 +146,15 @@ Window {
                 property var tl: shellSurface.toplevel
                 property bool child: !!tl.parentToplevel
                                      || (tl.maxSize.width > 0 && tl.maxSize.width === tl.minSize.width && tl.maxSize.height === tl.minSize.height)
-                // The room the dock leaves (none when it hides itself)
-                property real areaW: screen.width - (screen.dockVertical ? screen.dockRoom : 0)
-                property real areaH: screen.height - (screen.dockVertical ? 0 : screen.dockRoom)
-                property real leftEdge: screen.dockSide === "left" ? screen.dockRoom : 0
+                property real areaW: screen.windowArea.width
+                property real areaH: screen.windowArea.height
                 width: child ? implicitWidth : areaW
                 height: child ? implicitHeight : areaH
-                x: child ? leftEdge + Math.max(0, (areaW - width) / 2) : leftEdge
-                y: child ? Math.max(0, (areaH - height) / 2) : 0
+                x: screen.windowArea.x + (child ? Math.max(0, (areaW - width) / 2) : 0)
+                y: screen.windowArea.y + (child ? Math.max(0, (areaH - height) / 2) : 0)
+                // QtWayland moves a maximized window's item to the output's corner itself, which would undo x and y
+                // above (and leave the window under a left dock): it moves this stand-in instead
+                moveItem: Item { visible: false }
                 // Maximized, not full screen: full screen hides the browser's tabs and address bar. Sent again while the
                 // window has drawn nothing: a configure sent before the app's first commit can be missed (at start-up the
                 // timing makes that likely), and an app may not draw until it has one.
