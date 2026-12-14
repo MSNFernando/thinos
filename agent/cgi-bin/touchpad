@@ -1,0 +1,32 @@
+#!/bin/sh
+# The touchpad (Settings › Touchpad), for the shell's input shim (input/thinos-input.c), which reads the settings:
+#   ?action=status (the default)   whether there's a touchpad, and the settings
+#   ?action=set&tap=on|off&natural=on|off&speed=slow|medium|fast   save them (any one alone)
+# Settings in /data/thinos/touchpad.conf: tap to click on, natural scrolling off, medium speed until set.
+. /usr/lib/thinos/agent-common.sh
+CONF=/data/thinos/touchpad.conf
+
+get() {  # get NAME DEFAULT
+    v=$(sed -n "s/^$1=\([a-z]*\)$/\1/p" "$CONF" 2>/dev/null | tail -1)
+    echo "${v:-$2}"
+}
+status() {
+    # udev marks touchpads (ID_INPUT_TOUCHPAD) in its database
+    present=false
+    grep -qs '^E:ID_INPUT_TOUCHPAD=1$' /run/udev/data/c13:* && present=true
+    reply "200 OK" "{\"present\":$present,\"tap\":$(json_str "$(get tap on)"),\"natural\":$(json_str "$(get natural off)"),\"speed\":$(json_str "$(get speed medium)")}"
+}
+
+case "$(param action)" in
+    ''|status) status ;;
+    set)
+        tap=$(param tap); case "$tap" in on|off) ;; *) tap=$(get tap on) ;; esac
+        natural=$(param natural); case "$natural" in on|off) ;; *) natural=$(get natural off) ;; esac
+        speed=$(param speed); case "$speed" in slow|medium|fast) ;; *) speed=$(get speed medium) ;; esac
+        mkdir -p /data/thinos
+        # Readable by the shell (the shim runs in it)
+        { echo "tap=$tap"; echo "natural=$natural"; echo "speed=$speed"; } > "$CONF.new" && chmod 0644 "$CONF.new" \
+            && mv "$CONF.new" "$CONF" || reply "500 Internal Server Error" '{"error":"Couldn'"'"'t save the settings"}'
+        status ;;
+    *) reply "400 Bad Request" '{"error":"action must be status or set"}' ;;
+esac

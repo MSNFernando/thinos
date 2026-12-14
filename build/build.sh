@@ -150,6 +150,17 @@ P="$ROOT/usr/lib/qt6/qml/ThinOS/Power"
 mkdir -p "$P"
 install -m 0755 "$WORK/plugin/ThinOS/Power/libthinospower.so" "$P/"
 install -m 0644 "$WORK/plugin/ThinOS/Power/qmldir" "$WORK/plugin/ThinOS/Power/thinospower.qmltypes" "$P/"
+# The shell's input shim (input/: touchpad scrolling and settings, and wl_pointer frames so apps act on scrolling),
+# loaded into the shell with LD_PRELOAD; debug images also get a virtual touchpad for tests (and uinput, which it
+# needs)
+log "the input shim"
+apk add -q gcc musl-dev libinput-dev wayland-dev linux-headers
+gcc -O2 -Wall -shared -fPIC -o "$ROOT/usr/lib/thinos/libthinos-input.so" "$HERE/../input/thinos-input.c" \
+    "$HERE/../input/thinos-wayland.c" -ldl -linput -lwayland-server
+if [ "${THINOS_DEBUG:-}" = 1 ]; then
+    gcc -O2 -Wall -o "$ROOT/usr/lib/thinos/test-touchpad" "$HERE/../input/test-touchpad.c"
+    echo uinput >> "$ROOT/etc/modules"
+fi
 cp "$HERE/../wallpapers/1920x1080/ember-light.webp" "$ROOT/usr/share/thinos/wallpapers/"
 install -m 0755 "$HERE/thinos-shell" "$ROOT/etc/init.d/thinos-shell"
 # The agent: what the shell asks the system for (agent/; served on 127.0.0.1 only). Only cgi-bin is under httpd's

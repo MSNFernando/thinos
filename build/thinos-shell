@@ -2,13 +2,14 @@
 # thinOS's shell (shell/Shell.qml): the Wayland compositor and desktop, full screen on the GPU through Qt's eglfs,
 # as the unprivileged user "thinos". Restarted if it stops. Input (mouse, touchpad, keyboard, touch): eglfs runs
 # libinput itself; loading Qt's libinput plugin as well (QT_QPA_GENERIC_PLUGINS) would deliver every event twice.
-# Its clock runs in UTC (TZ): it adds the chosen zone's offset itself (agent: time), so a new zone shows at once.
+# input/thinos-input.c sits between Qt and libinput (LD_PRELOAD): touchpad scrolling, tap to click and the
+# touchpad's settings. Its clock runs in UTC (TZ): it adds the chosen zone's offset itself (agent: time), so a new zone shows at once.
 
 description="thinOS shell"
 supervisor=supervise-daemon
 # supervise-daemon doesn't pass on what start_pre exports: the settings go on the command line
 command=/usr/bin/env
-command_args="TZ=UTC XDG_RUNTIME_DIR=/run/thinos DBUS_SESSION_BUS_ADDRESS=disabled: QML_XHR_ALLOW_FILE_READ=1 QT_QPA_PLATFORM=eglfs QT_QPA_EGLFS_INTEGRATION=eglfs_kms QT_QPA_EGLFS_ALWAYS_SET_MODE=1 /usr/lib/qt6/bin/qmlscene /usr/share/thinos/shell/Shell.qml"
+command_args="LD_PRELOAD=/usr/lib/thinos/libthinos-input.so TZ=UTC XDG_RUNTIME_DIR=/run/thinos DBUS_SESSION_BUS_ADDRESS=disabled: QML_XHR_ALLOW_FILE_READ=1 QT_QPA_PLATFORM=eglfs QT_QPA_EGLFS_INTEGRATION=eglfs_kms QT_QPA_EGLFS_ALWAYS_SET_MODE=1 /usr/lib/qt6/bin/qmlscene /usr/share/thinos/shell/Shell.qml"
 command_user="thinos:thinos"
 # The display socket is made group-writable (the group "wayland": the web browser) by this umask and the
 # set-group-ID folder it's in; everything else the shell makes stays in /run/thinos (mode 0700)

@@ -250,7 +250,7 @@ Window {
     function toggle(name) { panel = (panel === name) ? "" : name }
     onPanelChanged: {
         if (panel === "network") { refreshNetwork(); wifiChosen = ""; wifiError = ""; wifi("scan") }
-        if (panel === "settings") { refreshAbout(); refreshUpdate(); browser(""); refreshPower(); refreshDock(); refreshTime(); zonePicking = false }
+        if (panel === "settings") { refreshAbout(); refreshUpdate(); browser(""); refreshPower(); refreshDock(); refreshTime(); refreshTouchpad(); zonePicking = false }
         if (panel === "") dockHold.restart()
         if (panel === "vpn") { vpnError = ""; refreshVpn() }
         if (panel === "connect") { remoteError = ""; remoteChosen = ""; remoteEditing = null; remote("status") }
@@ -384,6 +384,11 @@ Window {
     Timer { id: settle; interval: 300; onTriggered: screen.dockSettled = true }
     // A moment's grace after the pointer leaves (or a panel closes), and longer after a tap on the edge
     Timer { id: dockHold; interval: 700 }
+
+    // ── the touchpad (Settings › Touchpad, when there's one): read by the shell's input shim (input/) ──
+    property var touchpadInfo: null
+    function refreshTouchpad() { agent("touchpad", function(b, e) { if (b) touchpadInfo = b }) }
+    function setTouchpad(q) { agent("touchpad?action=set&" + q, function(b, e) { if (b) touchpadInfo = b }) }
 
     // ── time: the clock in the zone chosen in Settings › Time (agent: time; the clock itself is set from the
     // internet). The shell runs in UTC and adds the zone's offset, asked for again every minute (summer time) ──
@@ -967,6 +972,30 @@ Window {
                     visible: screen.dockAutoHide
                     width: parent.width; wrapMode: Text.Wrap; font.pixelSize: 13; color: Qt.rgba(1, 1, 1, 0.6)
                     text: "While a window is open, the dock hides. Move the pointer to the " + screen.dockSide + " edge of the screen (or tap it) to bring it back."
+                }
+
+                // The touchpad (laptops)
+                Rectangle { visible: !!screen.touchpadInfo && screen.touchpadInfo.present; width: parent.width; height: 1; color: Qt.rgba(1, 1, 1, 0.12) }
+                Text { visible: !!screen.touchpadInfo && screen.touchpadInfo.present; text: "Touchpad"; color: "white"; font.pixelSize: 15; font.weight: Font.DemiBold }
+                Repeater {
+                    model: !!screen.touchpadInfo && screen.touchpadInfo.present ? [
+                        { key: "tap", label: "Tap to click", choices: [["on", "On"], ["off", "Off"]] },
+                        { key: "natural", label: "Natural scrolling", choices: [["on", "On"], ["off", "Off"]] },
+                        { key: "speed", label: "Pointer speed", choices: [["slow", "Slow"], ["medium", "Medium"], ["fast", "Fast"]] }
+                    ] : []
+                    Row {
+                        spacing: 6
+                        property var row: modelData
+                        Text { text: modelData.label; width: 120; color: Qt.rgba(1, 1, 1, 0.6); font.pixelSize: 14; anchors.verticalCenter: parent.verticalCenter }
+                        Repeater {
+                            model: modelData.choices
+                            Choice {
+                                text: modelData[1]
+                                selected: !!screen.touchpadInfo && screen.touchpadInfo[parent.row.key] === modelData[0]
+                                onClicked: screen.setTouchpad(parent.row.key + "=" + modelData[0])
+                            }
+                        }
+                    }
                 }
 
                 // Power
