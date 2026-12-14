@@ -74,6 +74,16 @@ Window {
         // Apps can ask that the screen stay on (a video playing): power management waits while one does
         IdleInhibitManagerV1 {}
     }
+    // A click in a window gives it the keyboard (QtWayland's focus on click): it comes to the front too
+    Connections {
+        target: compositor.defaultSeat
+        function onKeyboardFocusChanged(newFocus, oldFocus) {
+            for (var i = 0; i < windows.count; i++) {
+                var it = windowItems.itemAt(i)
+                if (it && newFocus && it.surface === newFocus && it.z !== screen.topZ) it.z = ++screen.topZ
+            }
+        }
+    }
 
     ListModel { id: windows }
     // The room for windows: all of the screen but the dock's (nothing for the dock when it hides itself)
@@ -102,20 +112,21 @@ Window {
         return n
     }
 
-    // The window in front is the one with the highest z; raising one also gives it the keyboard
+    // The window in front is the one with the highest z; raising one (a minimized one too) also gives it the keyboard
     property int topZ: 0
     function raiseWindow(i) {
         var it = windowItems.itemAt(i)
         if (!it) return
+        it.minimized = false
         it.z = ++topZ
         it.takeFocus()
     }
-    // After a window closes: the one that was behind it comes forward
+    // After a window closes or is minimized: the one that was behind it comes forward
     function raiseTopmost() {
         var best = -1, bestZ = -1
         for (var i = 0; i < windows.count; i++) {
             var it = windowItems.itemAt(i)
-            if (it && it.z > bestZ) { best = i; bestZ = it.z }
+            if (it && !it.minimized && it.z > bestZ) { best = i; bestZ = it.z }
         }
         if (best >= 0) raiseWindow(best)
     }
@@ -148,23 +159,46 @@ Window {
                                      || (tl.maxSize.width > 0 && tl.maxSize.width === tl.minSize.width && tl.maxSize.height === tl.minSize.height)
                 property real areaW: screen.windowArea.width
                 property real areaH: screen.windowArea.height
-                width: child ? implicitWidth : areaW
-                height: child ? implicitHeight : areaH
-                x: screen.windowArea.x + (child ? Math.max(0, (areaW - width) / 2) : 0)
-                y: screen.windowArea.y + (child ? Math.max(0, (areaH - height) / 2) : 0)
-                // QtWayland moves a maximized window's item to the output's corner itself, which would undo x and y
-                // above (and leave the window under a left dock): it moves this stand-in instead
-                moveItem: Item { visible: false }
+                // Windows start maximized. The app's own buttons restore one (it floats: moved by dragging its title
+                // bar, resized by its edges), maximize it again, or minimize it (hidden until it's chosen in the dock
+                // or the window list).
+                property bool floating: false
+                property bool minimized: false
+                property real floatX: 0
+                property real floatY: 0
+                visible: !minimized
+                // QtWayland moves the item it's given: a floating window itself when its title bar is dragged; for a
+                // maximized window (which the shell places) a stand-in, or it would move the window to the output's
+                // corner (under a left dock). A window just restored keeps the stand-in until the app has taken the
+                // change: QtWayland then moves it "back" to where it was before it was maximized (the corner).
+                property Item standIn: Item { visible: false }
+                property bool movable: false
+                moveItem: movable ? win : standIn
+                // Where it goes: maximized windows (and dialogs, centred) follow the room the dock leaves; a floating
+                // one is the app's size, wherever it was put
+                function place() {
+                    if (floating) {
+                        width = Qt.binding(function() { return win.implicitWidth })
+                        height = Qt.binding(function() { return win.implicitHeight })
+                        x = floatX; y = floatY
+                        return
+                    }
+                    width = Qt.binding(function() { return win.child ? win.implicitWidth : win.areaW })
+                    height = Qt.binding(function() { return win.child ? win.implicitHeight : win.areaH })
+                    x = Qt.binding(function() { return screen.windowArea.x + (win.child ? Math.max(0, (win.areaW - win.width) / 2) : 0) })
+                    y = Qt.binding(function() { return screen.windowArea.y + (win.child ? Math.max(0, (win.areaH - win.height) / 2) : 0) })
+                }
                 // Maximized, not full screen: full screen hides the browser's tabs and address bar. Sent again while the
                 // window has drawn nothing: a configure sent before the app's first commit can be missed (at start-up the
                 // timing makes that likely), and an app may not draw until it has one.
                 function configure() {
-                    if (child) shellSurface.toplevel.sendConfigure(Qt.size(0, 0), [])
-                    else shellSurface.toplevel.sendMaximized(Qt.size(areaW, areaH))
+                    if (child) tl.sendConfigure(Qt.size(0, 0), [])
+                    else if (floating) tl.sendUnmaximized(Qt.size(Math.round(areaW * 0.7), Math.round(areaH * 0.8)))
+                    else tl.sendMaximized(Qt.size(areaW, areaH))
                 }
-                Component.onCompleted: { configure(); z = ++screen.topZ; takeFocus() }
-                onAreaWChanged: if (!child) configure()
-                onAreaHChanged: if (!child) configure()
+                Component.onCompleted: { place(); configure(); z = ++screen.topZ; takeFocus() }
+                onAreaWChanged: if (!child && !floating) configure()
+                onAreaHChanged: if (!child && !floating) configure()
                 onSurfaceDestroyed: {
                     console.info("window closed")
                     windows.remove(index)
@@ -175,6 +209,27 @@ Window {
                     target: win.shellSurface.surface
                     function onRedraw() { if (!win.shellSurface.surface.hasContent) win.configure() }
                     function onHasContentChanged() { console.info("window content:", win.shellSurface.surface.hasContent, win.shellSurface.surface.bufferSize) }
+                }
+                // The app's title bar buttons (QtWayland's own handling of these runs first; this has the last word)
+                Connections {
+                    target: win.tl
+                    function onSetMaximized() { win.movable = false; win.floating = false; win.place(); win.configure() }
+                    function onUnsetMaximized() {
+                        if (win.child) return
+                        win.floatX = screen.windowArea.x + Math.round(win.areaW * 0.15)
+                        win.floatY = screen.windowArea.y + Math.round(win.areaH * 0.08)
+                        win.movable = false
+                        win.floating = true
+                        win.place(); win.configure()
+                    }
+                    // The app has taken the change (and QtWayland has moved the stand-in): the window can be dragged
+                    function onMaximizedChanged() {
+                        if (win.floating && !win.tl.maximized)
+                            Qt.callLater(function() { win.x = win.floatX; win.y = win.floatY; win.movable = true })
+                    }
+                    function onSetMinimized() { win.minimized = true; screen.raiseTopmost() }
+                    // Full screen (a video): maximized, as every window starts
+                    function onSetFullscreen() { win.movable = false; win.floating = false; win.place(); win.configure() }
                 }
                 Connections {
                     target: win.shellSurface.toplevel
@@ -436,12 +491,14 @@ Window {
                     Rectangle {
                         visible: screen.remoteId(model.pid) === ""
                         width: parent.width; height: 40; radius: 10
-                        property bool front: { var it = windowItems.itemAt(index); return !!it && it.z === screen.topZ }
+                        // (asked again as windows come and go: this list's row can be made before the window's item)
+                        property var item: { screen.windowsChanged; return windowItems.itemAt(index) }
+                        property bool front: !!item && !item.minimized && item.z === screen.topZ
                         color: rowHover.hovered ? Qt.rgba(1, 1, 1, 0.16) : (front ? Qt.rgba(1, 1, 1, 0.10) : Qt.rgba(1, 1, 1, 0.04))
                         Text {
                             anchors.verticalCenter: parent.verticalCenter
                             anchors.left: parent.left; anchors.right: parent.right; anchors.margins: 12
-                            text: model.title || "Untitled window"
+                            text: (model.title || "Untitled window") + (parent.item && parent.item.minimized ? " · minimized" : "")
                             elide: Text.ElideRight; color: "white"; font.pixelSize: 14
                         }
                         HoverHandler { id: rowHover }
