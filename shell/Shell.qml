@@ -78,14 +78,44 @@ Window {
     Connections {
         target: compositor.defaultSeat
         function onKeyboardFocusChanged(newFocus, oldFocus) {
+            var remote = false
             for (var i = 0; i < windows.count; i++) {
                 var it = windowItems.itemAt(i)
-                if (it && newFocus && it.surface === newFocus && it.z !== screen.topZ) it.z = ++screen.topZ
+                if (it && newFocus && it.surface === newFocus) {
+                    if (it.z !== screen.topZ) it.z = ++screen.topZ
+                    remote = screen.remoteId(windows.get(i).pid) !== ""
+                }
             }
+            screen.remoteFocused = remote
         }
     }
 
     ListModel { id: windows }
+
+    // ── keyboard shortcuts ──────────────────────────────────────────────────
+    // A remote desktop gets its own Windows shortcuts (Alt+Tab, Alt+F4…) while it has the keyboard; the shell keeps
+    // only Ctrl+Alt+Del (the task manager: Windows' own is Ctrl+Alt+End in a remote desktop) and the volume keys.
+    property bool remoteFocused: false
+    // The window in front, and the one used before it
+    function windowsByZ() {
+        var r = []
+        for (var i = 0; i < windows.count; i++) { var it = windowItems.itemAt(i); if (it) r.push({ i: i, z: it.z }) }
+        return r.sort(function(a, b) { return b.z - a.z })
+    }
+    Shortcut {
+        sequence: "Ctrl+Alt+Del"; context: Qt.ApplicationShortcut
+        onActivated: screen.toggle("tasks")
+    }
+    // Alt+Tab: the window used before this one (again: back)
+    Shortcut {
+        sequence: "Alt+Tab"; context: Qt.ApplicationShortcut; enabled: !screen.remoteFocused
+        onActivated: { var w = screen.windowsByZ(); if (w.length > 1) { screen.panel = ""; screen.raiseWindow(w[1].i) } }
+    }
+    // Alt+F4: closes the window in front (the app may ask first)
+    Shortcut {
+        sequence: "Alt+F4"; context: Qt.ApplicationShortcut; enabled: !screen.remoteFocused
+        onActivated: { var w = screen.windowsByZ(); if (w.length) { var it = windowItems.itemAt(w[0].i); if (it) it.shellSurface.toplevel.sendClose() } }
+    }
     // The room for windows: all of the screen but the dock's (nothing for the dock when it hides itself)
     property rect windowArea: Qt.rect(dockSide === "left" ? dockRoom : 0, 0,
                                       width - (dockVertical ? dockRoom : 0), height - (dockVertical ? 0 : dockRoom))
@@ -255,6 +285,7 @@ Window {
         if (panel === "vpn") { vpnError = ""; refreshVpn() }
         if (panel === "connect") { remoteError = ""; remoteChosen = ""; remoteEditing = null; remote("status") }
         if (panel === "power") { powerPanel.doing = ""; powerPanel.error = "" }
+        if (panel === "tasks") refreshTasks()
     }
 
     // A click outside the open panel closes it, and so does Esc
@@ -420,6 +451,12 @@ Window {
         onTriggered: screen.bluetooth("")
     }
 
+    // ── the task manager (Ctrl+Alt+Del, or Power › Task manager): what's running, force quit ──
+    property var tasksInfo: null
+    function refreshTasks() { agent("tasks", function(b, e) { if (b) tasksInfo = b }) }
+    function quitTask(app, id) { agent("tasks?action=quit&app=" + app + (id ? "&id=" + id : ""), function(b, e) { if (b) tasksInfo = b }) }
+    Timer { interval: 3000; repeat: true; running: screen.panel === "tasks"; onTriggered: screen.refreshTasks() }
+
     // ── the touchpad (Settings › Touchpad, when there's one): read by the shell's input shim (input/) ──
     property var touchpadInfo: null
     function refreshTouchpad() { agent("touchpad", function(b, e) { if (b) touchpadInfo = b }) }
@@ -515,7 +552,7 @@ Window {
             spacing: 12
 
             Text {
-                text: ({ windows: "Browser windows", connect: "Remote desktop", vpn: "VPN", network: "Network", settings: "Settings", power: "Power" })[screen.panel] || ""
+                text: ({ windows: "Browser windows", connect: "Remote desktop", vpn: "VPN", network: "Network", settings: "Settings", power: "Power", tasks: "Task manager" })[screen.panel] || ""
                 color: "white"
                 font.pixelSize: 18
                 font.weight: Font.DemiBold
@@ -706,6 +743,50 @@ Window {
                         PanelButton { text: "Save"; onClicked: parent.parent.save() }
                         PanelButton { text: "Cancel"; onClicked: { screen.remoteEditing = null; screen.remoteError = "" } }
                     }
+                }
+            }
+
+            // The task manager: memory and load, and what's running, with force quit
+            Column {
+                id: tasksBox
+                visible: screen.panel === "tasks"
+                width: parent.width
+                spacing: 10
+                property var t: screen.tasksInfo
+                Text {
+                    width: parent.width; wrapMode: Text.Wrap; font.pixelSize: 14; color: Qt.rgba(1, 1, 1, 0.8)
+                    text: !tasksBox.t ? "…" : "Memory: " + ((tasksBox.t.memoryMib - tasksBox.t.availableMib) / 1024).toFixed(1) + " of "
+                          + (tasksBox.t.memoryMib / 1024).toFixed(1) + " GiB in use · processor load " + tasksBox.t.load.toFixed(1)
+                          + " on " + tasksBox.t.cpus + " threads"
+                }
+                Text {
+                    visible: !!tasksBox.t && tasksBox.t.apps.length === 0
+                    text: "Nothing is open."; color: Qt.rgba(1, 1, 1, 0.6); font.pixelSize: 14
+                }
+                Repeater {
+                    model: tasksBox.t ? tasksBox.t.apps : []
+                    Rectangle {
+                        width: tasksBox.width; height: 48; radius: 10; color: Qt.rgba(1, 1, 1, 0.05)
+                        Column {
+                            anchors.verticalCenter: parent.verticalCenter; x: 12; width: parent.width - quitBtn.width - 36
+                            Text { width: parent.width; elide: Text.ElideRight; text: modelData.name; color: "white"; font.pixelSize: 14 }
+                            Text {
+                                text: (modelData.app === "browser" ? "Web browser" : "Remote desktop") + " · " + modelData.memoryMib + " MiB"
+                                color: Qt.rgba(1, 1, 1, 0.6); font.pixelSize: 12
+                            }
+                        }
+                        PanelButton {
+                            id: quitBtn
+                            anchors.right: parent.right; anchors.rightMargin: 8; anchors.verticalCenter: parent.verticalCenter
+                            danger: true
+                            text: modelData.app === "browser" ? "Force quit" : "End session"
+                            onClicked: screen.quitTask(modelData.app, modelData.id)
+                        }
+                    }
+                }
+                Text {
+                    width: parent.width; wrapMode: Text.Wrap; font.pixelSize: 13; color: Qt.rgba(1, 1, 1, 0.6)
+                    text: "Force quit closes it at once: anything unsaved in it is lost. In a remote desktop, press Ctrl+Alt+End for its own Ctrl+Alt+Del."
                 }
             }
 
@@ -1288,6 +1369,7 @@ Window {
                 Row {
                     visible: powerPanel.doing === ""
                     spacing: 10
+                    PanelButton { text: "Task manager"; onClicked: screen.panel = "tasks" }
                     PanelButton { text: "Shut down"; danger: true; onClicked: powerPanel.act("poweroff") }
                     PanelButton { text: "Restart"; onClicked: powerPanel.act("reboot") }
                     PanelButton { text: "Cancel"; onClicked: screen.panel = "" }

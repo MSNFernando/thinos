@@ -122,6 +122,19 @@ Settings › Bluetooth (on/off, nearby devices, pair with a keyboard's code show
 firmware for Intel, Realtek, Qualcomm, MediaTek and Broadcom chips (about 17 MB). Tested in QEMU without hardware
 (a stand-in for bluetoothctl): to be tried on the T450s.
 
+## Shortcuts and the task manager (Connect, 0.2.12)
+
+Done in 0.2.12 (2026-12-14, owner's requests):
+
+- **Ctrl+Alt+Del** opens the **task manager** (also Power › Task manager): the device's memory and load, the web
+  browser and each remote desktop session with the memory its processes use, and **Force quit** / **End session**
+  (agent: `tasks`). It used to **restart the device**: Alpine's inittab reboots on Ctrl+Alt+Del, and the kernel
+  passes it to init even while the shell has the keyboard; that line is gone. In a remote desktop, Windows' own
+  Ctrl+Alt+Del is Ctrl+Alt+End.
+- **Alt+Tab** brings back the window used before; **Alt+F4** closes the window in front. Both go to a remote
+  desktop instead while it has the keyboard, for its own windows. The volume keys always work.
+- Later: an administrator PIN that locks settings (with fleet control).
+
 ## Test channels
 
 Dev builds can follow the dev channel or a test channel for an experiment (`topbar`: a top bar instead of the

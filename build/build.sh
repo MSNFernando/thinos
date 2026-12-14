@@ -85,11 +85,12 @@ iface eth0 inet dhcp
 EOF
 # No root password and no SSH: nothing to sign in to at the console in M1
 sed -i 's|^root:[^:]*:|root:*:|' "$ROOT/etc/shadow"
+# No ctrlaltdel line: Ctrl+Alt+Del is the shell's task manager. With one, init restarted the device whenever it was
+# pressed (the kernel tells init even while the shell has the keyboard), in a remote desktop too, out of Windows habit.
 cat > "$ROOT/etc/inittab" <<'EOF'
 ::sysinit:/sbin/openrc sysinit
 ::sysinit:/sbin/openrc boot
 ::wait:/sbin/openrc default
-::ctrlaltdel:/sbin/reboot
 ::shutdown:/sbin/openrc shutdown
 EOF
 mkdir -p "$ROOT/data" "$ROOT/boot/efi"
