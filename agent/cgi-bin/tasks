@@ -8,13 +8,14 @@
 . /usr/lib/thinos/agent-common.sh
 RUN=/run/thinos-remote
 
-# The memory (MiB) a process group uses: its processes' resident memory added up
+# The memory (MiB) a process group uses: its processes' proportional memory (PSS: shared memory divided between the
+# processes sharing it) added up; plain resident memory counted Chromium's shared memory once per process
 group_mem() {
     kb=0
     for p in /proc/[0-9]*; do
         # the process group: the 3rd field after the name, which is in parentheses and may hold spaces
         [ "$(sed 's/.*) //' "$p/stat" 2>/dev/null | cut -d' ' -f3)" = "$1" ] || continue
-        r=$(sed -n 's/^VmRSS:[[:space:]]*\([0-9]*\) kB/\1/p' "$p/status" 2>/dev/null)
+        r=$(sed -n 's/^Pss:[[:space:]]*\([0-9]*\) kB/\1/p' "$p/smaps_rollup" 2>/dev/null)
         kb=$((kb + ${r:-0}))
     done
     echo $((kb / 1024))
