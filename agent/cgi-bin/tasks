@@ -1,0 +1,58 @@
+#!/bin/sh
+# The task manager (Ctrl+Alt+Del): what's running and how much memory it uses, and force quit.
+#   ?action=status (the default)   the device's memory and load, the web browser and each remote desktop session
+#                                  (with the memory its processes use)
+#   ?action=quit&app=browser                force quit the web browser (every window)
+#   ?action=quit&app=remote&id=ID           end a remote desktop session at once
+# Force quit ends the app's whole process group (browser-session, remote-session stop: TERM, then KILL).
+. /usr/lib/thinos/agent-common.sh
+RUN=/run/thinos-remote
+
+# The memory (MiB) a process group uses: its processes' resident memory added up
+group_mem() {
+    kb=0
+    for p in /proc/[0-9]*; do
+        # the process group: the 3rd field after the name, which is in parentheses and may hold spaces
+        [ "$(sed 's/.*) //' "$p/stat" 2>/dev/null | cut -d' ' -f3)" = "$1" ] || continue
+        r=$(sed -n 's/^VmRSS:[[:space:]]*\([0-9]*\) kB/\1/p' "$p/status" 2>/dev/null)
+        kb=$((kb + ${r:-0}))
+    done
+    echo $((kb / 1024))
+}
+
+status() {
+    total=$(sed -n 's/^MemTotal: *\([0-9]*\) kB/\1/p' /proc/meminfo)
+    avail=$(sed -n 's/^MemAvailable: *\([0-9]*\) kB/\1/p' /proc/meminfo)
+    load=$(cut -d' ' -f1 /proc/loadavg)
+    cpus=$(grep -c '^processor' /proc/cpuinfo)
+    apps='[]'
+    if [ -s /run/thinos-browser.pid ] && kill -0 "$(cat /run/thinos-browser.pid)" 2>/dev/null; then
+        apps=$(printf '%s' "$apps" | jq -c --argjson m "$(group_mem "$(cat /run/thinos-browser.pid)")" \
+            '. + [{app: "browser", id: "", name: "Web browser", memoryMib: $m}]')
+    fi
+    for f in "$RUN"/*.pid; do
+        [ -s "$f" ] || continue
+        pid=$(cat "$f"); kill -0 "$pid" 2>/dev/null || continue
+        id=$(basename "$f" .pid)
+        name=$(jq -r --arg id "$id" '.[] | select(.id == $id) | .name' /data/thinos/connections.json 2>/dev/null)
+        apps=$(printf '%s' "$apps" | jq -c --arg id "$id" --arg n "${name:-Remote desktop}" --argjson m "$(group_mem "$pid")" \
+            '. + [{app: "remote", id: $id, name: $n, memoryMib: $m}]')
+    done
+    reply "200 OK" "$(jq -n -c --argjson t "$((total / 1024))" --argjson a "$((avail / 1024))" --arg l "$load" --argjson c "$cpus" \
+        --argjson apps "$apps" '{memoryMib: $t, availableMib: $a, load: ($l | tonumber), cpus: $c, apps: $apps}')"
+}
+
+case "$(param action)" in
+    ''|status) status ;;
+    quit)
+        case "$(param app)" in
+            browser) /usr/lib/thinos/browser-session stop; logger -t thinos-agent "task manager: browser force quit" ;;
+            remote)
+                id=$(param id)
+                case "$id" in ''|*[!a-z0-9]*) reply "400 Bad Request" '{"error":"no such session"}' ;; esac
+                /usr/lib/thinos/remote-session stop "$id"; logger -t thinos-agent "task manager: remote session $id ended" ;;
+            *) reply "400 Bad Request" '{"error":"app must be browser or remote"}' ;;
+        esac
+        status ;;
+    *) reply "400 Bad Request" '{"error":"action must be status or quit"}' ;;
+esac
