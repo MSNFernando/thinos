@@ -1,0 +1,124 @@
+#!/bin/sh
+# One remote desktop session (remote/README.md), run as root by the agent: the client for the computer's protocol as
+# the user "remote" on the shell's display, one session per saved computer.
+#   RDP:   FreeRDP's SDL client (sdl-freerdp3)
+#   SPICE: virt-viewer's remote-viewer
+#   remote-session start ID   connect, the password on standard input (in the foreground: the agent runs it in the
+#                             background); the client's output goes to /run/thinos-remote/ID.log for the agent
+#   remote-session stop ID    disconnect
+# The password never goes on a command line: FreeRDP is given everything on standard input (/args-from:stdin);
+# remote-viewer reads a connection file in the user's own folder, which it deletes once read. The client's process ID
+# goes to /run/thinos-remote/ID.client: the shell knows the session's windows by it. Certificates FreeRDP has seen
+# are kept in /data/remote (the user "remote" only); nothing else is.
+set -u
+CONF=/data/thinos/connections.json
+RUN=/run/thinos-remote
+HOME_DIR=/run/remote
+STATE=/data/remote
+action=${1:-}
+id=${2:-}
+case "$id" in ''|*[!a-z0-9]*) echo "remote-session: bad connection id" >&2; exit 2 ;; esac
+PIDFILE=$RUN/$id.pid
+
+running() { [ -s "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; }
+stop() {
+    running || return 0
+    pid=$(cat "$PIDFILE")
+    # Ended on purpose: not an error to show (the client's output is appended, so this line stays)
+    echo "stopped" >> "$RUN/$id.log"
+    # The session's own process group: this script and the client
+    kill -TERM -- "-$pid" 2>/dev/null
+    i=0; while kill -0 "$pid" 2>/dev/null && [ $i -lt 20 ]; do sleep 0.25; i=$((i + 1)); done
+    kill -KILL -- "-$pid" 2>/dev/null
+    return 0
+}
+
+case "$action" in
+    stop) stop; exit 0 ;;
+    start) ;;
+    *) echo "usage: remote-session start|stop ID" >&2; exit 2 ;;
+esac
+
+c=$(jq -c --arg id "$id" 'map(select(.id == $id)) | .[0] // empty' "$CONF" 2>/dev/null)
+[ -n "$c" ] || { echo "remote-session: no connection $id" >&2; exit 1; }
+# Already connected: nothing to do (the shell brings its window forward)
+if running; then exit 0; fi
+mkdir -p -m 0700 "$RUN"
+echo $$ > "$PIDFILE"
+IFS= read -r pass || true
+
+field() { printf '%s' "$c" | jq -r --arg k "$1" '.[$k] // "" | tostring'; }
+protocol=$(field protocol); host=$(field host); port=$(field port); name=$(field name)
+[ -n "$protocol" ] || protocol=rdp
+
+cleanup() { rm -f "$PIDFILE" "$RUN/$id.client" "$HOME_DIR/$id.vv" "$HOME_DIR/$id.title"; }
+trap cleanup EXIT INT TERM
+
+# The user "remote": a runtime folder in memory, and FreeRDP's saved certificates on thinos-data (0.2.7 kept them in
+# /data/rdp, for the user "rdp")
+mkdir -p -m 0700 "$HOME_DIR" "$HOME_DIR/run"
+[ -d /data/rdp ] && [ ! -e "$STATE" ] && mv /data/rdp "$STATE"
+mkdir -p "$STATE"
+chown remote:remote "$HOME_DIR" "$HOME_DIR/run"
+chown -R remote:remote "$STATE"
+chmod 0700 "$STATE"
+
+# The client, as the user "remote" on the shell's display: as_user PROGRAM ARGS..., run in the background, where it
+# replaces the subshell that runs it (exec; busybox su runs the shell in its own process, which execs the client),
+# so $! below is the client itself
+as_user() {
+    exec su -s /bin/sh remote -c "cd $HOME_DIR && exec env -i HOME=$HOME_DIR XDG_RUNTIME_DIR=$HOME_DIR/run \
+        XDG_CONFIG_HOME=$STATE WAYLAND_DISPLAY=/run/thinos-display/wayland-0 XDG_SESSION_TYPE=wayland \
+        SDL_VIDEO_DRIVER=wayland GDK_BACKEND=wayland SPICE_GST_AUDIOSINK=alsasink LANG=en_NZ.UTF-8 PATH=/usr/bin:/bin $*"
+}
+
+logger -t thinos-remote "connecting to $host:$port ($protocol)"
+case "$protocol" in
+    rdp)
+        user=$(field username); domain=$(field domain)
+        {
+            echo "/v:$host:$port"
+            [ -n "$user" ] && echo "/u:$user"
+            [ -n "$domain" ] && echo "/d:$domain"
+            [ -n "$pass" ] && echo "/p:$pass"
+            echo "/t:$name"
+            # The window fills the room the shell gives it, and the remote desktop follows its size
+            echo "/dynamic-resolution"
+            # A computer's certificate is taken the first time and must stay the same after that (Remote desktop
+            # panel: "Trust its new certificate" forgets it)
+            echo "/cert:tofu"
+            echo "/network:auto"
+            echo "/gfx"
+            echo "+clipboard"
+            echo "/sound:sys:alsa"
+            echo "/log-level:INFO"
+        } | as_user /usr/bin/sdl-freerdp3 /args-from:stdin >> "$RUN/$id.log" 2>&1 &
+        ;;
+    spice)
+        # A connection file only the user "remote" can read; remote-viewer deletes it once read
+        # (delete-this-file). Secure: TLS on the port, the server's certificate checked against the system's CAs.
+        vv=$HOME_DIR/$id.vv
+        # Values in its key file format: backslashes escaped, a leading space kept
+        ini() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/^ /\\s/'; }
+        ( umask 077
+          { echo "[virt-viewer]"; echo "type=spice"; echo "host=$host"
+            if [ "$(field secure)" = true ]; then echo "tls-port=$port"; echo "secure-channels=all"; else echo "port=$port"; fi
+            [ -n "$pass" ] && echo "password=$(ini "$pass")"
+            echo "title=$(ini "$name")"; echo "delete-this-file=1"; echo "fullscreen=0"; echo "enable-usbredir=0"
+          } > "$vv" )
+        # The window's title is the computer's name, read by the user's own shell from a file (never part of a
+        # command line, where its quotes could matter)
+        printf '%s' "$name" > "$HOME_DIR/$id.title"
+        chown remote:remote "$vv" "$HOME_DIR/$id.title"
+        as_user /usr/bin/remote-viewer '--title="$(cat '"$HOME_DIR/$id.title"')"' \
+            --spice-ca-file=/etc/ssl/certs/ca-certificates.crt --auto-resize=always "$vv" \
+            </dev/null >> "$RUN/$id.log" 2>&1 &
+        ;;
+    *) echo "remote-session: unknown protocol $protocol" >> "$RUN/$id.log"; exit 1 ;;
+esac
+client=$!
+echo "$client" > "$RUN/$id.client"
+wait "$client"
+rc=$?
+echo "exit $rc" >> "$RUN/$id.log"
+logger -t thinos-remote "session with $host ended ($rc)"

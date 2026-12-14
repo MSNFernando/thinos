@@ -1,0 +1,49 @@
+#!/bin/sh
+# The time zone and the clock (Settings › Time). The clock is set from the internet by busybox ntpd (pool.ntp.org);
+# the zone is the owner's choice, Pacific/Auckland until one is made.
+#   GET  ?action=status (the default)   the zone, its offset from UTC now (seconds), and whether ntpd is running
+#   GET  ?action=zones                  every zone there is (tzdata), for choosing
+#   POST ?action=set {"zone": "Area/City"}   choose one: saved in /data/thinos/time.conf, and /etc/localtime follows
+#                                            (thinos-up sets it again at each start: /etc is in memory)
+# The shell keeps its own clock in UTC and adds the offset (asked for again every minute, so summer time follows), so
+# a new zone shows at once without restarting it.
+. /usr/lib/thinos/agent-common.sh
+CONF=/data/thinos/time.conf
+Z=/usr/share/zoneinfo
+
+zone() {
+    z=$(sed -n 's/^zone=\(.*\)$/\1/p' "$CONF" 2>/dev/null | tail -1)
+    valid "$z" || z=Pacific/Auckland
+    echo "$z"
+}
+valid() {  # a zone tzdata has: Area/City (or Area/Region/City), or UTC
+    case "$1" in ''|*..*|/*) return 1 ;; esac
+    printf '%s' "$1" | grep -qE '^([A-Z][A-Za-z_]+(/[A-Za-z0-9_+-]+){1,2}|UTC)$' && [ -f "$Z/$1" ]
+}
+status() {
+    z=$(zone)
+    o=$(TZ=$z date +%z)   # +1300
+    h=${o:1:2}; m=${o:3:2}   # without a leading 0, or "08" would be read as octal
+    s=$(( ${h#0} * 3600 + ${m#0} * 60 )); [ "${o%"${o#?}"}" = - ] && s=$((-s))
+    n=false; pidof ntpd >/dev/null && n=true
+    reply "200 OK" "{\"zone\":$(json_str "$z"),\"offset\":$s,\"ntp\":$n}"
+}
+
+case "$(param action)" in
+    ''|status) status ;;
+    zones)
+        list=$(cd "$Z" && find Africa America Antarctica Asia Atlantic Australia Europe Indian Pacific -type f 2>/dev/null | sort)
+        reply "200 OK" "$( { printf '%s\n' "$list"; echo UTC; } | jq -R -s -c '{zones: split("\n") | map(select(length > 0))}')" ;;
+    set)
+        [ "${REQUEST_METHOD:-}" = POST ] && [ "${CONTENT_LENGTH:-0}" -gt 0 ] 2>/dev/null && [ "$CONTENT_LENGTH" -le 1024 ] \
+            || reply "400 Bad Request" '{"error":"send the zone as a JSON body"}'
+        z=$(head -c "$CONTENT_LENGTH" | jq -r '.zone // ""')
+        valid "$z" || reply "400 Bad Request" '{"error":"That isn'"'"'t a time zone"}'
+        mkdir -p /data/thinos
+        echo "zone=$z" > "$CONF.new" && mv "$CONF.new" "$CONF" \
+            || reply "500 Internal Server Error" '{"error":"Couldn'"'"'t save the time zone"}'
+        ln -sf "$Z/$z" /etc/localtime
+        logger -t thinos-agent "time zone set to $z"
+        status ;;
+    *) reply "400 Bad Request" '{"error":"action must be status, zones or set"}' ;;
+esac

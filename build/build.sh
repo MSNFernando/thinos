@@ -25,13 +25,14 @@ DATA_MIB=256
 # drivers, llvmpipe where there's no GPU), libinput for keyboard and mouse; Tailscale for the VPN panel (qrencode for
 # its sign-in QR code, jq to read its status); curl and minisign for updates; Chromium for the web browser
 # (browser/README.md); iwd for Wi-Fi (with D-Bus, which it needs, and openresolv, through which it and udhcpc set
-# the DNS servers); FreeRDP (its SDL client, sdl-freerdp3) for remote desktops, ALSA for their sound
+# the DNS servers); remote desktops (remote/README.md): FreeRDP's SDL client for RDP, virt-viewer's remote-viewer
+# for SPICE (GStreamer's base plugins for its sound), ALSA for their sound
 PACKAGES="alpine-base linux-lts linux-firmware-none eudev busybox-openrc busybox-extras openrc kmod e2fsprogs dosfstools tzdata ca-certificates
  qt6-qtdeclarative qt6-qtwayland qt6-qtsvg qt6-qtimageformats mesa-dri-gallium mesa-egl mesa-gbm libinput font-dejavu
  tailscale tailscale-openrc libqrencode-tools jq curl minisign
  chromium
  iwd iwd-openrc dbus dbus-openrc openresolv wireless-regdb
- freerdp alsa-lib"
+ freerdp alsa-lib virt-viewer gst-plugins-base"
 
 log() { echo "==> $*"; }
 
@@ -132,10 +133,10 @@ for g in wayland video; do chroot "$ROOT" addgroup browser "$g"; done
 mkdir -p "$ROOT/etc/chromium/policies/managed" "$ROOT/usr/lib/thinos"
 install -m 0644 "$HERE/../browser/policy.json" "$ROOT/etc/chromium/policies/managed/thinos.json"
 install -m 0755 "$HERE/../browser/browser-session" "$ROOT/usr/lib/thinos/browser-session"
-# Remote desktops (rdp/): FreeRDP as the user "rdp", on the shell's display, with sound
-chroot "$ROOT" adduser -D -H -h /run/rdp -s /sbin/nologin -g "thinOS remote desktop" rdp
-for g in wayland video audio; do chroot "$ROOT" addgroup rdp "$g"; done
-install -m 0755 "$HERE/../rdp/rdp-session" "$ROOT/usr/lib/thinos/rdp-session"
+# Remote desktops (remote/): FreeRDP or remote-viewer as the user "remote", on the shell's display, with sound
+chroot "$ROOT" adduser -D -H -h /run/remote -s /sbin/nologin -g "thinOS remote desktop" remote
+for g in wayland video audio; do chroot "$ROOT" addgroup remote "$g"; done
+install -m 0755 "$HERE/../remote/remote-session" "$ROOT/usr/lib/thinos/remote-session"
 mkdir -p "$ROOT/usr/share/thinos/wallpapers"
 cp -r "$HERE/../shell" "$ROOT/usr/share/thinos/shell"
 rm -rf "$ROOT/usr/share/thinos/shell/plugin"
@@ -169,7 +170,10 @@ install -m 0755 "$HERE/thinos-update" "$ROOT/usr/sbin/thinos-update"
 # dev-signed list can never update a release-built device
 case "${THINOS_UPDATE_KEY:-release}" in
     release) install -m 0644 "$HERE/update.pub" "$ROOT/usr/share/thinos/update.pub"; echo stable > "$ROOT/usr/share/thinos/update-channel" ;;
-    dev) install -m 0644 "$HERE/update-dev.pub" "$ROOT/usr/share/thinos/update.pub"; echo dev > "$ROOT/usr/share/thinos/update-channel" ;;
+    # A test build for an experiment: THINOS_UPDATE_CHANNEL=topbar (its own channel, still the dev key)
+    dev) install -m 0644 "$HERE/update-dev.pub" "$ROOT/usr/share/thinos/update.pub"
+         case "${THINOS_UPDATE_CHANNEL:-dev}" in dev|topbar) ;; *) echo "THINOS_UPDATE_CHANNEL must be dev or topbar" >&2; exit 1 ;; esac
+         echo "${THINOS_UPDATE_CHANNEL:-dev}" > "$ROOT/usr/share/thinos/update-channel" ;;
     *) echo "THINOS_UPDATE_KEY must be release or dev" >&2; exit 1 ;;
 esac
 mkdir -p "$ROOT/etc/crontabs"
@@ -182,12 +186,16 @@ if [ "${THINOS_DEBUG:-}" = 1 ]; then echo 'ttyS0::respawn:/bin/sh -l' >> "$ROOT/
 install -m 0755 "$HERE/thinos-up" "$ROOT/etc/init.d/thinos-up"
 
 for s in devfs dmesg udev udev-trigger udev-settle; do chroot "$ROOT" rc-update -q add "$s" sysinit; done
-for s in modules sysctl hostname bootmisc syslog networking; do chroot "$ROOT" rc-update -q add "$s" boot; done
+for s in modules sysctl hostname bootmisc syslog networking hwclock; do chroot "$ROOT" rc-update -q add "$s" boot; done
 chroot "$ROOT" rc-update -q add thinos-up default
 chroot "$ROOT" rc-update -q add thinos-agent default
 chroot "$ROOT" rc-update -q add tailscale default
 for s in dbus iwd acpid; do chroot "$ROOT" rc-update -q add "$s" default; done
 chroot "$ROOT" rc-update -q add crond default
+# The clock: set from the internet (busybox ntpd, pool.ntp.org; Alpine's defaults), kept in the hardware clock as UTC
+# (hwclock, above); the time zone is Pacific/Auckland until one is chosen in Settings (agent: time)
+chroot "$ROOT" rc-update -q add ntpd default
+ln -sf /usr/share/zoneinfo/Pacific/Auckland "$ROOT/etc/localtime"
 chroot "$ROOT" rc-update -q add thinos-shell default
 for s in mount-ro killprocs savecache; do chroot "$ROOT" rc-update -q add "$s" shutdown; done
 

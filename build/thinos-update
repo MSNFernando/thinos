@@ -14,9 +14,10 @@
 #   install  check, then download and stage a newer version (the device restarts into it when the user says)
 #   auto     what the schedule runs (crond, and once after start-up): install, quietly
 #
-# Settings (written by the agent) in /data/thinos/update.conf: channel=stable|beta, and feed=<URL> to use another
-# list (tests). Whatever the feed, the list must carry a good signature. Dev builds (built with the dev key) follow
-# the dev channel only.
+# Settings (written by the agent) in /data/thinos/update.conf: channel=…, and feed=<URL> to use another list (tests).
+# Whatever the feed, the list must carry a good signature. Release builds follow stable or beta; dev builds (built
+# with the dev key, which signs nothing else) follow dev or a test channel for an experiment (topbar). Moving to a
+# test channel, or back, offers that channel's build even when its version isn't newer.
 set -u
 PUB=/usr/share/thinos/update.pub
 CONF=/data/thinos/update.conf
@@ -31,13 +32,11 @@ current=$VERSION_ID
 slot=$(cat /etc/thinos-slot 2>/dev/null)
 case "$slot" in a) other=b ;; b) other=a ;; *) other="" ;; esac
 
-# Release builds: stable (the default) or beta, as set. Dev builds: always dev (their key signs nothing else).
+# The channel this build came from, and the ones it may follow (as set; its own by default)
 builtin=$(cat /usr/share/thinos/update-channel 2>/dev/null); : "${builtin:=stable}"
-if [ "$builtin" = dev ]; then
-    channel=dev
-else
-    channel=$(sed -n 's/^channel=\(stable\|beta\)$/\1/p' "$CONF" 2>/dev/null | tail -1); : "${channel:=$builtin}"
-fi
+case "$builtin" in dev|topbar) allowed="dev topbar"; devkey=1 ;; *) allowed="stable beta"; devkey="" ;; esac
+channel=$(sed -n 's/^channel=\([a-z]*\)$/\1/p' "$CONF" 2>/dev/null | tail -1)
+case " $allowed " in *" $channel "*) ;; *) channel=$builtin ;; esac
 feed=$(sed -n 's|^feed=\(https\{0,1\}://[A-Za-z0-9._~:/?&=%-]*\)$|\1|p' "$CONF" 2>/dev/null | tail -1); : "${feed:=$FEED_DEFAULT}"
 
 # The state the agent shows: written whole each time (a rename, so a reader never sees half of it)
@@ -87,16 +86,21 @@ fetch_list() {
 }
 
 staged() { cat /data/thinos/update-staged 2>/dev/null; }  # the version waiting in the other slot, if any
+# 0 when the list's version should be offered: a newer one, or (dev builds) any other one after moving channel
+wanted() {
+    newer "$latest" "$current" && return 0
+    [ -n "$devkey" ] && [ "$channel" != "$builtin" ] && [ "$latest" != "$current" ]
+}
 
 check() {
     note checking "Checking for updates…"
     fetch_list
     if [ -n "$(staged)" ] && [ "$(staged)" = "$latest" ]; then
         note ready "thinOS $latest is ready. Restart to update." --arg version "$latest" --arg notes "$notes"
-    elif newer "$latest" "$current" && [ "$latest" = "$(cat /data/thinos/update-failed 2>/dev/null)" ]; then
+    elif wanted && [ "$latest" = "$(cat /data/thinos/update-failed 2>/dev/null)" ]; then
         note available "thinOS $latest didn't start on this device last time. It won't be downloaded again by itself." \
             --arg version "$latest" --arg notes "$notes"
-    elif newer "$latest" "$current"; then
+    elif wanted; then
         note available "thinOS $latest is available." --arg version "$latest" --arg notes "$notes"
     else
         note uptodate "thinOS is up to date."
@@ -105,7 +109,7 @@ check() {
 
 install() {
     check
-    newer "$latest" "$current" || return 0
+    wanted || return 0
     [ "$(staged)" = "$latest" ] && return 0
     # A version that didn't start here before: only when someone asks (Download), never on the schedule
     [ "$mode" = auto ] && [ "$latest" = "$(cat /data/thinos/update-failed 2>/dev/null)" ] && return 0
