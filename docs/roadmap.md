@@ -53,10 +53,13 @@ initramfs until the shell starts; Shift at power-on shows GRUB's menu, which als
 ## M3: Connect
 
 - **Remote desktops:** RDP (FreeRDP) and SPICE, full screen, with USB redirection, sound and several monitors to
-  check early. **RDP done in 0.2.7** (2026-12-14, owner's request; `rdp/README.md`): FreeRDP 3's SDL client as the
+  check early. **RDP done in 0.2.7** (2026-12-14, owner's request; `remote/README.md`): FreeRDP 3's SDL client as the
   user `rdp`, a window per saved computer that the remote desktop resizes to, sound (ALSA) and the clipboard;
   saved computers without passwords (typed at each connection, passed on standard input); certificates trusted
-  the first time and refused if they change. Still to come: SPICE, USB redirection, several monitors.
+  the first time and refused if they change. **SPICE in 0.2.8** (`remote/README.md`): virt-viewer's remote-viewer
+  in the same list (RDP or SPICE per computer), plain or TLS (system CAs), the guest resized to the window, sound
+  through GStreamer; the shell finds each session's windows by its client's process ID. Still to come: `.vv` files
+  from a broker, USB redirection, several monitors.
 - **Connection list:** saved hosts, or a desktop service speaking thinOS's broker API (vBase Workspaces when it
   exists).
 - **WireGuard:** a tunnel set up in Settings (or from the broker) before connecting.
@@ -75,6 +78,23 @@ screen (a column at the sides, the panels beside it), and can hide it automatica
 dock slides away and windows take the whole screen; it comes back while the pointer is at its edge (a tap on that
 edge on a touch screen) and stays while a panel is open. With no window open it always shows. Settings in
 `/data/thinos/dock.conf` (the agent's `dock` handler).
+
+## Time and the dock's size (Connect, 0.2.8)
+
+Done in 0.2.8 (2026-12-14, owner's report: the dock showed the wrong time, and a side dock's clock didn't fit):
+
+- **The clock** is set from the internet (busybox `ntpd`, pool.ntp.org) and kept in the hardware clock as UTC
+  (`hwclock`). **Settings › Time** chooses the time zone (search by city; Pacific/Auckland until one is chosen),
+  saved in `/data/thinos/time.conf` (agent: `time`) and applied to `/etc/localtime` at each start. The shell runs in
+  UTC and adds the zone's offset (asked again every minute, for summer time), so a new zone shows at once.
+- **Settings › Dock › Size:** small, medium or large. A side dock's time and date shrink to fit its column.
+- Windows that can't be resized (an app's message box) keep their own size, centred, instead of being maximized.
+
+## Test channels
+
+Dev builds can follow the dev channel or a test channel for an experiment (`topbar`: a top bar instead of the
+clock and status buttons in the dock, owner's request 2026-12-14). Settings › Updates › Channel moves a device
+between them; moving offers that channel's build even when its version isn't newer, so a device can go back.
 
 ## M4: updates
 
