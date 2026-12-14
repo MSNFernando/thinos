@@ -98,9 +98,9 @@ Done in 0.2.9 (2026-12-14, owner's report: minimizing or resizing the browser se
   window floats at 70% of the room, moved by dragging its title bar and resized by its edges), **maximize** again, and
   **minimize** (hidden until it's chosen in the dock or the window list, which marks it). Clicking a window brings it
   to the front. Several browser windows (Ctrl+N) are listed by the dock's browser button.
-- Still to come: dragging a tab out into a window of its own (Chromium's tab drag needs drag-and-drop delivered to
-  windows nested in the shell's window layer, or the xdg-toplevel-drag protocol); a task manager (force quit),
-  keyboard shortcuts (switching windows), and touchpad settings (tap to click, two-finger scrolling).
+- Dragging a tab out into a window of its own works since 0.2.10's pointer frames (`input/`): Chromium needed them
+  to finish the drag (QEMU, 0.2.12: the tab became its own window at once). Task manager, shortcuts and touchpad
+  settings came in 0.2.10–0.2.12.
 
 ## Scrolling, the touchpad and sound (Connect, 0.2.10)
 
@@ -112,7 +112,7 @@ Done in 0.2.10 (2026-12-14, owner's reports from the T450s):
 - **Settings › Touchpad** (laptops): tap to click (on), natural scrolling (off), pointer speed.
 - **Sound** (`sound/README.md`): Settings › Sound (volume, mute, and the output when there's more than one), the
   volume and mute keys with a moment's level on screen; the speakers rather than HDMI by default; 20% until set.
-- Next: Bluetooth (keyboards and mice), keyboard shortcuts, a task manager, dragging tabs out of the browser.
+- Next: Bluetooth (keyboards and mice), keyboard shortcuts, a task manager.
 
 ## Bluetooth (Connect, 0.2.11)
 
