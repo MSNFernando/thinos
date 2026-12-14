@@ -254,6 +254,7 @@ Window {
         if (panel === "settings") { refreshAbout(); refreshUpdate(); browser(""); refreshPower(); refreshDock(); refreshTime(); refreshTouchpad(); refreshSound(); zonePicking = false }
         if (panel === "") dockHold.restart()
         if (panel === "vpn") { vpnError = ""; refreshVpn() }
+        if (panel === "sound") refreshSound()
         if (panel === "connect") { remoteError = ""; remoteChosen = ""; remoteEditing = null; remote("status") }
         if (panel === "power") { powerPanel.doing = ""; powerPanel.error = "" }
     }
@@ -398,6 +399,8 @@ Window {
         })
     }
     Timer { id: soundHide; interval: 1500; onTriggered: screen.soundShown = false }
+    // The top bar's speaker shows muted at a glance: known from the start
+    Timer { interval: 2000; repeat: true; running: screen.agentToken !== "" && !screen.soundInfo; onTriggered: screen.refreshSound() }
     // A laptop's volume keys (and a keyboard's media keys), whatever has the keyboard
     Shortcut { sequence: "Volume Up"; context: Qt.ApplicationShortcut; onActivated: screen.sound("up", true) }
     Shortcut { sequence: "Volume Down"; context: Qt.ApplicationShortcut; onActivated: screen.sound("down", true) }
@@ -473,7 +476,7 @@ Window {
         visible: screen.panel !== ""
         // The top bar's panels (VPN, network, power) hang below it at the right; the dock's beside the dock: above it,
         // or next to it on the left or right
-        property bool fromBar: screen.panel === "vpn" || screen.panel === "network" || screen.panel === "power"
+        property bool fromBar: screen.panel === "sound" || screen.panel === "vpn" || screen.panel === "network" || screen.panel === "power"
         property real dockBelow: screen.dockSide === "bottom" && !screen.dockAutoHide ? dock.height + 24 : 0
         x: fromBar ? screen.width - width - 8 - (screen.dockSide === "right" && !screen.dockAutoHide ? dock.width + 24 : 0)
            : screen.dockSide === "left" ? dock.width + 28 : screen.dockSide === "right" ? screen.width - dock.width - 28 - width
@@ -506,7 +509,7 @@ Window {
             spacing: 12
 
             Text {
-                text: ({ windows: "Browser windows", connect: "Remote desktop", vpn: "VPN", network: "Network", settings: "Settings", power: "Power" })[screen.panel] || ""
+                text: ({ windows: "Browser windows", sound: "Sound", connect: "Remote desktop", vpn: "VPN", network: "Network", settings: "Settings", power: "Power" })[screen.panel] || ""
                 color: "white"
                 font.pixelSize: 18
                 font.weight: Font.DemiBold
@@ -699,6 +702,9 @@ Window {
                     }
                 }
             }
+
+            // Sound (the top bar's speaker)
+            SoundControls { visible: screen.panel === "sound"; width: parent.width }
 
             // VPN (Tailscale)
             Column {
@@ -928,65 +934,7 @@ Window {
                 // Sound
                 Rectangle { width: parent.width; height: 1; color: Qt.rgba(1, 1, 1, 0.12) }
                 Text { text: "Sound"; color: "white"; font.pixelSize: 15; font.weight: Font.DemiBold }
-                Text {
-                    visible: !!screen.soundInfo && screen.soundInfo.control === undefined
-                    text: "No sound device was found."; color: Qt.rgba(1, 1, 1, 0.6); font.pixelSize: 14
-                }
-                Row {
-                    visible: !!screen.soundInfo && screen.soundInfo.control !== undefined
-                    spacing: 12
-                    Text { text: "Volume"; width: 120; color: Qt.rgba(1, 1, 1, 0.6); font.pixelSize: 14; anchors.verticalCenter: parent.verticalCenter }
-                    // Dragged or tapped; the level is sent when let go
-                    Item {
-                        id: volSlider
-                        width: 140; height: 30
-                        property real shown: screen.soundInfo ? screen.soundInfo.volume : 0
-                        property bool dragging: false
-                        property real dragValue: 0
-                        property real value: dragging ? dragValue : shown
-                        Rectangle {
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: parent.width; height: 6; radius: 3; color: Qt.rgba(1, 1, 1, 0.18)
-                            Rectangle { height: parent.height; radius: 3; color: "#60a5fa"; width: parent.width * volSlider.value / 100 }
-                        }
-                        Rectangle {
-                            width: 16; height: 16; radius: 8; color: "white"
-                            anchors.verticalCenter: parent.verticalCenter
-                            x: (volSlider.width - width) * volSlider.value / 100
-                        }
-                        MouseArea {
-                            anchors.fill: parent
-                            preventStealing: true
-                            function at(mx) { return Math.round(Math.max(0, Math.min(100, mx / width * 100))) }
-                            onPressed: (m) => { volSlider.dragging = true; volSlider.dragValue = at(m.x) }
-                            onPositionChanged: (m) => { volSlider.dragValue = at(m.x) }
-                            onReleased: { screen.sound("set&volume=" + volSlider.dragValue, false); volSlider.dragging = false }
-                        }
-                    }
-                    Text {
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: Math.round(volSlider.value) + "%"; color: "white"; font.pixelSize: 14; width: 40
-                    }
-                    Choice {
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: screen.soundInfo && screen.soundInfo.muted ? "Unmute" : "Mute"
-                        selected: !!screen.soundInfo && screen.soundInfo.muted
-                        onClicked: screen.sound("set&mute=toggle", false)
-                    }
-                }
-                Row {
-                    visible: !!screen.soundInfo && !!screen.soundInfo.cards && screen.soundInfo.cards.length > 1
-                    spacing: 6
-                    Text { text: "Output"; width: 120; color: Qt.rgba(1, 1, 1, 0.6); font.pixelSize: 14; anchors.verticalCenter: parent.verticalCenter }
-                    Repeater {
-                        model: screen.soundInfo && screen.soundInfo.cards ? screen.soundInfo.cards : []
-                        Choice {
-                            text: modelData.name.replace(/^HDA (Intel|ATI|NVidia) /, "")
-                            selected: screen.soundInfo.card === modelData.id
-                            onClicked: screen.sound("set&card=" + modelData.id, false)
-                        }
-                    }
-                }
+                SoundControls { width: parent.width }
 
                 // Time
                 Rectangle { width: parent.width; height: 1; color: Qt.rgba(1, 1, 1, 0.12) }
@@ -1289,12 +1237,17 @@ Window {
             anchors.right: parent.right; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter
             spacing: 4
             Repeater {
-                model: [["vpn", "VPN"], ["network", "Network"], ["power", "Power"]]
+                model: [["sound", "Sound"], ["vpn", "VPN"], ["network", "Network"], ["power", "Power"]]
                 Rectangle {
                     width: 34; height: 24; radius: 6
                     anchors.verticalCenter: parent.verticalCenter
                     color: screen.panel === modelData[0] ? Qt.rgba(1, 1, 1, 0.24) : (barHover.hovered ? Qt.rgba(1, 1, 1, 0.12) : "transparent")
-                    Image { anchors.centerIn: parent; width: 16; height: 16; sourceSize: Qt.size(32, 32); source: "icons/" + modelData[0] + ".svg" }
+                    Image {
+                        anchors.centerIn: parent; width: 16; height: 16; sourceSize: Qt.size(32, 32)
+                        // The speaker shows when sound is off
+                        source: "icons/" + (modelData[0] === "sound" && screen.soundInfo && (screen.soundInfo.muted || screen.soundInfo.volume === 0)
+                                            ? "sound-muted" : modelData[0]) + ".svg"
+                    }
                     HoverHandler { id: barHover }
                     TapHandler { onTapped: screen.toggle(modelData[0]) }
                     Accessible.role: Accessible.Button
@@ -1422,6 +1375,71 @@ Window {
         Accessible.role: Accessible.Button
         Accessible.name: label
         Accessible.onPressAction: btn.activated()
+    }
+
+    // The volume, mute and output (Settings › Sound and the top bar's sound panel)
+    component SoundControls: Column {
+        spacing: 8
+        Text {
+            visible: !!screen.soundInfo && screen.soundInfo.control === undefined
+            text: "No sound device was found."; color: Qt.rgba(1, 1, 1, 0.6); font.pixelSize: 14
+        }
+        Row {
+            visible: !!screen.soundInfo && screen.soundInfo.control !== undefined
+            spacing: 12
+            Text { text: "Volume"; width: 120; color: Qt.rgba(1, 1, 1, 0.6); font.pixelSize: 14; anchors.verticalCenter: parent.verticalCenter }
+            // Dragged or tapped; the level is sent when let go
+            Item {
+                id: volSlider
+                width: 140; height: 30
+                property real shown: screen.soundInfo ? screen.soundInfo.volume : 0
+                property bool dragging: false
+                property real dragValue: 0
+                property real value: dragging ? dragValue : shown
+                Rectangle {
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: parent.width; height: 6; radius: 3; color: Qt.rgba(1, 1, 1, 0.18)
+                    Rectangle { height: parent.height; radius: 3; color: "#60a5fa"; width: parent.width * volSlider.value / 100 }
+                }
+                Rectangle {
+                    width: 16; height: 16; radius: 8; color: "white"
+                    anchors.verticalCenter: parent.verticalCenter
+                    x: (volSlider.width - width) * volSlider.value / 100
+                }
+                MouseArea {
+                    anchors.fill: parent
+                    preventStealing: true
+                    function at(mx) { return Math.round(Math.max(0, Math.min(100, mx / width * 100))) }
+                    onPressed: (m) => { volSlider.dragging = true; volSlider.dragValue = at(m.x) }
+                    onPositionChanged: (m) => { volSlider.dragValue = at(m.x) }
+                    onReleased: { screen.sound("set&volume=" + volSlider.dragValue, false); volSlider.dragging = false }
+                }
+            }
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                text: Math.round(volSlider.value) + "%"; color: "white"; font.pixelSize: 14; width: 40
+            }
+            Choice {
+                anchors.verticalCenter: parent.verticalCenter
+                text: screen.soundInfo && screen.soundInfo.muted ? "Unmute" : "Mute"
+                selected: !!screen.soundInfo && screen.soundInfo.muted
+                onClicked: screen.sound("set&mute=toggle", false)
+            }
+        }
+        Row {
+            visible: !!screen.soundInfo && !!screen.soundInfo.cards && screen.soundInfo.cards.length > 1
+            spacing: 6
+            Text { text: "Output"; width: 120; color: Qt.rgba(1, 1, 1, 0.6); font.pixelSize: 14; anchors.verticalCenter: parent.verticalCenter }
+            Repeater {
+                model: screen.soundInfo && screen.soundInfo.cards ? screen.soundInfo.cards : []
+                Choice {
+                    text: modelData.name.replace(/^HDA (Intel|ATI|NVidia) /, "")
+                    selected: screen.soundInfo.card === modelData.id
+                    onClicked: screen.sound("set&card=" + modelData.id, false)
+                }
+            }
+        }
+
     }
 
     // A text box (a placeholder while empty)
