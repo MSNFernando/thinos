@@ -1,0 +1,45 @@
+#!/bin/sh
+# Sound (Settings › Sound, the volume keys): the volume and mute of the output, and which output (sound card).
+#   ?action=status (the default)        {"cards": [...], "card": "PCH", "control": "Master", "volume": 0-100, "muted": false}
+#   ?action=set&volume=0-100            the volume (also unmutes, unless 0)
+#   ?action=set&mute=on|off|toggle
+#   ?action=set&card=ID                 the output; sound/sound-setup applies it
+#   ?action=up / down                   5% louder or quieter (the volume keys)
+# Saved in /data/thinos/sound.conf and set again at each start (sound/sound-setup).
+. /usr/lib/thinos/agent-common.sh
+CONF=/data/thinos/sound.conf
+V=/usr/lib/thinos/thinos-volume
+
+save() {  # save KEY VALUE
+    mkdir -p /data/thinos
+    { grep -v "^$1=" "$CONF" 2>/dev/null; echo "$1=$2"; } > "$CONF.new" && mv "$CONF.new" "$CONF"
+}
+status() {
+    card=$(sed -n 's/^# The sound output .*: card \(.*\)$/\1/p' /etc/asound.conf 2>/dev/null)
+    reply "200 OK" "$($V get | jq -c --argjson cards "$($V cards)" --arg card "$card" '. + {cards: $cards, card: $card}')"
+}
+remember() {  # the volume and mute as they are now
+    cur=$($V get)
+    save volume "$(printf '%s' "$cur" | jq -r '.volume // empty')"
+    save muted "$(printf '%s' "$cur" | jq -r '.muted // false')"
+}
+
+case "$(param action)" in
+    ''|status) status ;;
+    up|down)
+        cur=$($V get | jq -r '.volume // 0')
+        if [ "$(param action)" = up ]; then n=$((cur + 5)); else n=$((cur - 5)); fi
+        $V set "$n" >/dev/null; remember; status ;;
+    set)
+        vol=$(param volume)
+        case "$vol" in '') ;; *[!0-9]*) reply "400 Bad Request" '{"error":"volume must be 0 to 100"}' ;; *) $V set "$vol" >/dev/null ;; esac
+        m=$(param mute)
+        case "$m" in '') ;; on|off|toggle) $V mute "$m" >/dev/null ;; *) reply "400 Bad Request" '{"error":"mute must be on, off or toggle"}' ;; esac
+        c=$(param card)
+        if [ -n "$c" ]; then
+            $V cards | jq -e --arg c "$c" 'any(.[]; .id == $c)' >/dev/null || reply "400 Bad Request" '{"error":"no such sound card"}'
+            save card "$c"; /usr/lib/thinos/sound-setup
+        fi
+        remember; status ;;
+    *) reply "400 Bad Request" '{"error":"action must be status, set, up or down"}' ;;
+esac

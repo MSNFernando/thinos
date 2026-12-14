@@ -129,7 +129,7 @@ chroot "$ROOT" addgroup thinos input
 chroot "$ROOT" addgroup -S wayland
 chroot "$ROOT" addgroup thinos wayland
 chroot "$ROOT" adduser -D -H -h /run/browser -s /sbin/nologin -g "thinOS web browser" browser
-for g in wayland video; do chroot "$ROOT" addgroup browser "$g"; done
+for g in wayland video audio; do chroot "$ROOT" addgroup browser "$g"; done
 mkdir -p "$ROOT/etc/chromium/policies/managed" "$ROOT/usr/lib/thinos"
 install -m 0644 "$HERE/../browser/policy.json" "$ROOT/etc/chromium/policies/managed/thinos.json"
 install -m 0755 "$HERE/../browser/browser-session" "$ROOT/usr/lib/thinos/browser-session"
@@ -157,6 +157,10 @@ log "the input shim"
 apk add -q gcc musl-dev libinput-dev wayland-dev linux-headers
 gcc -O2 -Wall -shared -fPIC -o "$ROOT/usr/lib/thinos/libthinos-input.so" "$HERE/../input/thinos-input.c" \
     "$HERE/../input/thinos-wayland.c" -ldl -linput -lwayland-server
+# Sound (sound/): the volume tool (alsa-lib's mixer) and the output's setup at each start
+apk add -q alsa-lib-dev
+gcc -O2 -Wall -o "$ROOT/usr/lib/thinos/thinos-volume" "$HERE/../sound/thinos-volume.c" -lasound
+install -m 0755 "$HERE/../sound/sound-setup" "$ROOT/usr/lib/thinos/sound-setup"
 if [ "${THINOS_DEBUG:-}" = 1 ]; then
     gcc -O2 -Wall -o "$ROOT/usr/lib/thinos/test-touchpad" "$HERE/../input/test-touchpad.c"
     echo uinput >> "$ROOT/etc/modules"

@@ -25,6 +25,8 @@ start_pre() {
     ( umask 077; printf '%s' "$token" > /run/thinos-agent/token )
     ( umask 077; printf '%s' "$token" > /run/thinos/agent-token )
     chown thinos:thinos /run/thinos/agent-token
+    # Sound: the output (the speakers rather than HDMI, unless another was chosen) and the saved volume
+    /usr/lib/thinos/sound-setup
     # The time zone chosen in Settings (agent: time); /etc is in memory, so it's set again at each start. The image's
     # own is Pacific/Auckland.
     z=$(sed -n 's/^zone=\([A-Za-z0-9_+/-]*\)$/\1/p' /data/thinos/time.conf 2>/dev/null | tail -1)
