@@ -1,7 +1,8 @@
 #!/bin/sh
 # Where the dock sits and whether it hides itself (Settings › Dock):
 #   ?action=status (the default)              the settings
-#   ?action=set&position=left|bottom|right&autohide=true|false&size=small|medium|large   save them (any one alone)
+#   ?action=set&position=left|bottom|right&autohide=true|false&size=small|medium|large&layout=dock|topbar
+#                                     save them (any one alone); layout: the dock alone, or a top bar and a smaller dock
 # Settings in /data/thinos/dock.conf. The shell does the rest: an auto-hidden dock slides away while a window is open
 # and comes back when the pointer reaches its edge of the screen.
 . /usr/lib/thinos/agent-common.sh
@@ -12,7 +13,7 @@ get() {  # get NAME DEFAULT
     echo "${v:-$2}"
 }
 status() {
-    reply "200 OK" "{\"position\":$(json_str "$(get position bottom)"),\"autohide\":$(get autohide false),\"size\":$(json_str "$(get size medium)")}"
+    reply "200 OK" "{\"position\":$(json_str "$(get position bottom)"),\"autohide\":$(get autohide false),\"size\":$(json_str "$(get size medium)"),\"layout\":$(json_str "$(get layout dock)")}"
 }
 
 case "$(param action)" in
@@ -21,8 +22,9 @@ case "$(param action)" in
         position=$(param position); case "$position" in left|bottom|right) ;; *) position=$(get position bottom) ;; esac
         autohide=$(param autohide); case "$autohide" in true|false) ;; *) autohide=$(get autohide false) ;; esac
         size=$(param size); case "$size" in small|medium|large) ;; *) size=$(get size medium) ;; esac
+        layout=$(param layout); case "$layout" in dock|topbar) ;; *) layout=$(get layout dock) ;; esac
         mkdir -p /data/thinos
-        { echo "position=$position"; echo "autohide=$autohide"; echo "size=$size"; } > "$CONF.new" && mv "$CONF.new" "$CONF" \
+        { echo "position=$position"; echo "autohide=$autohide"; echo "size=$size"; echo "layout=$layout"; } > "$CONF.new" && mv "$CONF.new" "$CONF" \
             || reply "500 Internal Server Error" '{"error":"Couldn'"'"'t save the settings"}'
         status ;;
     *) reply "400 Bad Request" '{"error":"action must be status or set"}' ;;

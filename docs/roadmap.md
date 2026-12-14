@@ -135,6 +135,14 @@ Done in 0.2.12 (2026-12-14, owner's requests):
   desktop instead while it has the keyboard, for its own windows. The volume keys always work.
 - Later: an administrator PIN that locks settings (with fleet control).
 
+## Layout: dock, or top bar and dock (Connect, 0.2.13)
+
+Done in 0.2.13 (2026-12-14, owner: "make the two designs a setting… just the dock or both dock and top bar"): Settings ›
+Dock › Layout. **Dock** (the default): everything in the dock. **Top bar and dock**: a top bar with the front
+window's title, sound, VPN, network, power and the date and time (their panels hang below it), and a dock with
+remote desktop, the browser and settings. One build for both: the top bar test builds (branches `topbar-*`, channel
+`topbar`) end here. A device that ran a top bar build keeps the top bar (the agent writes `layout=topbar` once).
+
 ## Test channels
 
 Dev builds can follow the dev channel or a test channel for an experiment (`topbar`: a top bar instead of the
