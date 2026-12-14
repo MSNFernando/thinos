@@ -81,6 +81,9 @@ if data=$(part thinos-data); then
 fi
 # Wi-Fi's saved networks (iwd's state; root only)
 mkdir -p /newroot/data/iwd && chmod 0700 /newroot/data/iwd
+# Bluetooth's pairings (BlueZ keeps them in /var/lib/bluetooth, a fixed path; bound there from thinos-data)
+mkdir -p /newroot/data/bluetooth /newroot/var/lib/bluetooth && chmod 0700 /newroot/data/bluetooth \
+    && mount --bind /newroot/data/bluetooth /newroot/var/lib/bluetooth
 debug "data mounted"
 echo "$slot" > /newroot/etc/thinos-slot
 
